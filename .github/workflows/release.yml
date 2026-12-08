@@ -116,7 +116,7 @@ jobs:
 
   github-release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: publish
+    needs: smoke
     runs-on: ubuntu-24.04
     permissions:
       contents: write
