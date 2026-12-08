@@ -1,0 +1,20 @@
+# Working in umf-transform
+
+`umf-transform` is a cleanroom `uv` workspace shipping two paired Python 3.11+ packages at one shared version (`0.1.0a1`):
+
+- `packages/umf-quality` (`umf-quality`, import `umf_quality`): declarative baseline generation, staged expectation evaluation, and Connect-safe / pure-Python profiling.
+- `packages/umf-transform` (`umf-transform`, import `umf_transform`): target-agnostic pipeline IR, canonical UMF 0.10.0 adapter, sibling SQL and dbt emitters, and deterministic compile orchestrator.
+
+## Commands
+
+- Setup: `uv sync --all-packages`
+- Version check: `uv run python scripts/check_versions.py`
+- Lint & format: `uv run ruff check . && uv run ruff format --check .`
+- Tests: `uv run pytest -q`
+
+## Architecture & Boundaries
+
+- **Spec-in-UMF**: Declarative JSON Schemas for `umf.transform` (`0.1.0`) and `umf.quality` (`0.1.0`) live upstream in `DocumentDrivenDX/umf` (`spec/extensions/transform/` and `spec/extensions/quality/`). Operational table lifecycles (`umf.tables`, `CONTRACT-081`) stay in `DocumentDrivenDX/umf`.
+- **One-way encapsulation**: `umf_transform.ir` and `umf_transform.schema_facts` are strictly target-agnostic core modules. They MUST NEVER import `umf_transform.emitters` or any `dbt` package. Emitters depend inward on core, never the reverse.
+- **Cleanroom MIT OR Apache-2.0**: Copyright 2026 Synaptiq. Keep all examples, fixtures, and tests strictly domain-independent using fabricated commerce/logistics models (`customers`, `orders`, `line_items`). Never include person names, credentials, or domain-restricted terminology.
+- **No committed build outputs**: Do not commit run outputs, receipts, compiled artifacts, or wheels.

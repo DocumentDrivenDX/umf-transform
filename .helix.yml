@@ -1,0 +1,21 @@
+flows:
+  - id: helix
+    root: docs/helix/
+publish:
+  schema: 1
+  traits: []
+  audiences: [developer]
+  profile: design-stage
+  out: docs/helix/guide
+  scope: docs/helix
+  site:
+    title: UMF Transform & Quality
+    description: Declarative medallion pipelines and portable data quality for canonical UMF 0.10.0.
+    repo_url: https://github.com/DocumentDrivenDX/umf-transform
+    branch: main
+    target: static
+handling:
+  never_publish:
+    - credentials, tokens, private source audit identities, or operational data
+  patterns:
+    - '(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----'

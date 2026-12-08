@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "umf-quality"
+version = "0.1.0a1"
+description = "Declarative baseline generation, staged expectation evaluation, and Connect-safe profiling for canonical UMF 0.10.0 documents"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+authors = [{ name = "Synaptiq" }]
+dependencies = ["pyyaml>=6.0"]
+
+[project.optional-dependencies]
+spark = ["pyspark>=3.5"]
+
+[project.urls]
+Repository = "https://github.com/DocumentDrivenDX/umf-transform"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/umf_quality"]

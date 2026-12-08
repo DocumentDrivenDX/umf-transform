@@ -1,0 +1,413 @@
+"""End-to-end compilation tests using fabricated commerce UMF 0.10.0 documents."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+from umf_quality import (
+    Expectation,
+    ExpectationSuite,
+    QualityStage,
+    Severity,
+    TabularQualityExecutor,
+)
+from umf_transform.compile import compile_documents
+
+
+def _customers_doc() -> dict[str, object]:
+    return {
+        "umf": "0.10.0",
+        "id": "commerce.customers",
+        "vocabularies": {
+            "umf.transform": {"version": "0.1.0"},
+            "umf.quality": {"version": "0.1.0"},
+        },
+        "modules": [
+            {
+                "id": "customers",
+                "namespace": "commerce.customers",
+                "extensions": {
+                    "umf.transform": {
+                        "stage": "ingested",
+                        "output": {"tableName": "customers"},
+                        "source": {
+                            "kind": "delimited",
+                            "relation": "raw_customers",
+                        },
+                        "ingestion": {
+                            "mode": "merge",
+                            "orderBy": ["_load_ts"],
+                        },
+                    }
+                },
+                "elements": [
+                    {
+                        "id": "customer_id",
+                        "name": "customer_id",
+                        "kind": "field",
+                        "scalarType": "string",
+                        "nullability": "required",
+                        "extensions": {},
+                    },
+                    {
+                        "id": "tier",
+                        "name": "tier",
+                        "kind": "field",
+                        "scalarType": "string",
+                        "nullability": "required",
+                        "allowedValues": [
+                            {"string": "standard"},
+                            {"string": "preferred"},
+                            {"string": "enterprise"},
+                        ],
+                        "extensions": {},
+                    },
+                    {
+                        "id": "signup_date",
+                        "name": "signup_date",
+                        "kind": "field",
+                        "scalarType": "date",
+                        "nullability": "required",
+                        "extensions": {
+                            "umf.transform": {
+                                "castFormat": "yyyy-MM-dd",
+                                "fallbackFormats": ["MM/dd/yyyy"],
+                            }
+                        },
+                    },
+                    {
+                        "id": "Customer",
+                        "name": "Customer",
+                        "kind": "record",
+                        "members": [
+                            {"module": "customers", "element": "customer_id"},
+                            {"module": "customers", "element": "tier"},
+                            {"module": "customers", "element": "signup_date"},
+                        ],
+                        "keys": [
+                            {
+                                "id": "pk_customer",
+                                "name": "pk_customer",
+                                "primary": True,
+                                "fields": [{"module": "customers", "element": "customer_id"}],
+                            }
+                        ],
+                        "extensions": {},
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def _orders_doc() -> dict[str, object]:
+    return {
+        "umf": "0.10.0",
+        "id": "commerce.orders",
+        "vocabularies": {
+            "umf.transform": {"version": "0.1.0"},
+            "umf.quality": {"version": "0.1.0"},
+        },
+        "modules": [
+            {
+                "id": "orders",
+                "namespace": "commerce.orders",
+                "extensions": {
+                    "umf.transform": {
+                        "stage": "ingested",
+                        "output": {"tableName": "orders"},
+                        "source": {
+                            "kind": "delimited",
+                            "relation": "raw_orders",
+                        },
+                        "ingestion": {"mode": "overwrite"},
+                        "foreignKeys": [
+                            {
+                                "column": "customer_id",
+                                "referencesTable": "customers",
+                                "referencesColumn": "customer_id",
+                            }
+                        ],
+                    }
+                },
+                "elements": [
+                    {
+                        "id": "order_id",
+                        "name": "order_id",
+                        "kind": "field",
+                        "scalarType": "string",
+                        "nullability": "required",
+                        "extensions": {},
+                    },
+                    {
+                        "id": "customer_id",
+                        "name": "customer_id",
+                        "kind": "field",
+                        "scalarType": "string",
+                        "nullability": "required",
+                        "extensions": {},
+                    },
+                    {
+                        "id": "total_cents",
+                        "name": "total_cents",
+                        "kind": "field",
+                        "scalarType": "integer",
+                        "nullability": "required",
+                        "facets": {
+                            "range": {
+                                "min": {"integerToken": "0"},
+                                "max": {"integerToken": "10000000"},
+                                "minInclusive": True,
+                                "maxInclusive": True,
+                            }
+                        },
+                        "extensions": {},
+                    },
+                    {
+                        "id": "shipping_region",
+                        "name": "shipping_region",
+                        "kind": "field",
+                        "scalarType": "string",
+                        "nullability": "absent-allowed",
+                        "extensions": {
+                            "umf.quality": {
+                                "contextualNullability": {"raw": True, "ingested": False}
+                            }
+                        },
+                    },
+                    {
+                        "id": "Order",
+                        "name": "Order",
+                        "kind": "record",
+                        "members": [
+                            {"module": "orders", "element": "order_id"},
+                            {"module": "orders", "element": "customer_id"},
+                            {"module": "orders", "element": "total_cents"},
+                            {"module": "orders", "element": "shipping_region"},
+                        ],
+                        "keys": [
+                            {
+                                "id": "pk_order",
+                                "name": "pk_order",
+                                "primary": True,
+                                "fields": [{"module": "orders", "element": "order_id"}],
+                            }
+                        ],
+                        "extensions": {},
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def _customer_order_summary_doc() -> dict[str, object]:
+    return {
+        "umf": "0.10.0",
+        "id": "commerce.customer_order_summary",
+        "vocabularies": {
+            "umf.transform": {"version": "0.1.0"},
+            "umf.quality": {"version": "0.1.0"},
+        },
+        "modules": [
+            {
+                "id": "customer_order_summary",
+                "namespace": "commerce.gold",
+                "extensions": {
+                    "umf.transform": {
+                        "stage": "gold",
+                        "output": {"tableName": "customer_order_summary"},
+                        "dependencies": [
+                            {"module": "customers"},
+                            {"module": "orders"},
+                        ],
+                        "baseTable": "customers",
+                        "baseAlias": "c",
+                        "joins": [
+                            {
+                                "table": "orders",
+                                "alias": "o",
+                                "joinType": "LEFT",
+                                "on": "c.customer_id = o.customer_id",
+                            }
+                        ],
+                        "survivorship": {
+                            "strategy": "coalesce",
+                            "rules": [
+                                {
+                                    "column": "preferred_tier",
+                                    "sources": ["c.tier"],
+                                    "default": "'standard'",
+                                }
+                            ],
+                        },
+                        "groupBy": ["c.customer_id", "COALESCE(c.tier, 'standard')"],
+                    }
+                },
+                "elements": [
+                    {
+                        "id": "customer_id",
+                        "name": "customer_id",
+                        "kind": "field",
+                        "scalarType": "string",
+                        "nullability": "required",
+                        "extensions": {
+                            "umf.transform": {"derivation": {"expression": "c.customer_id"}}
+                        },
+                    },
+                    {
+                        "id": "preferred_tier",
+                        "name": "preferred_tier",
+                        "kind": "field",
+                        "scalarType": "string",
+                        "nullability": "required",
+                        "extensions": {},
+                    },
+                    {
+                        "id": "order_count",
+                        "name": "order_count",
+                        "kind": "field",
+                        "scalarType": "integer",
+                        "nullability": "required",
+                        "extensions": {
+                            "umf.transform": {"derivation": {"expression": "COUNT(o.order_id)"}}
+                        },
+                    },
+                    {
+                        "id": "total_spend_cents",
+                        "name": "total_spend_cents",
+                        "kind": "field",
+                        "scalarType": "integer",
+                        "nullability": "required",
+                        "extensions": {
+                            "umf.transform": {
+                                "derivation": {"expression": "COALESCE(SUM(o.total_cents), 0)"}
+                            }
+                        },
+                    },
+                    {
+                        "id": "CustomerOrderSummary",
+                        "name": "CustomerOrderSummary",
+                        "kind": "record",
+                        "members": [
+                            {"module": "customer_order_summary", "element": "customer_id"},
+                            {"module": "customer_order_summary", "element": "preferred_tier"},
+                            {"module": "customer_order_summary", "element": "order_count"},
+                            {"module": "customer_order_summary", "element": "total_spend_cents"},
+                        ],
+                        "keys": [
+                            {
+                                "id": "pk_summary",
+                                "name": "pk_summary",
+                                "primary": True,
+                                "fields": [
+                                    {"module": "customer_order_summary", "element": "customer_id"}
+                                ],
+                            }
+                        ],
+                        "extensions": {},
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def _suite_from_json(path: Path) -> ExpectationSuite:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    expectations = [
+        Expectation(
+            expectation_type=item["type"],
+            kwargs=item["kwargs"],
+            stage=QualityStage(item["stage"]),
+            severity=Severity(item["severity"]),
+            description=item.get("description"),
+            source=item.get("source", "baseline"),
+        )
+        for item in payload["expectations"]
+    ]
+    return ExpectationSuite(
+        name=payload["name"],
+        document_id=payload["document_id"],
+        record_name=payload["record_name"],
+        context=payload.get("context"),
+        metadata=payload.get("metadata", {}),
+        expectations=expectations,
+    )
+
+
+def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
+    docs = [_customer_order_summary_doc(), _orders_doc(), _customers_doc()]
+    out1 = tmp_path / "run1"
+    out2 = tmp_path / "run2"
+
+    manifest1 = compile_documents(docs, out1, project_name="commerce_pipe")
+    manifest2 = compile_documents(docs, out2, project_name="commerce_pipe")
+
+    # Byte-identical manifest and emitted artifacts
+    assert (out1 / "manifest.json").read_bytes() == (out2 / "manifest.json").read_bytes()
+    assert manifest1 == manifest2
+
+    for relpath, info in manifest1["files"].items():
+        bytes1 = (out1 / relpath).read_bytes()
+        bytes2 = (out2 / relpath).read_bytes()
+        assert bytes1 == bytes2
+        assert hashlib.sha256(bytes1).hexdigest() == info["sha256"]
+        assert len(bytes1) == info["bytes"]
+
+    # Check direct SQL artifacts
+    cust_sql = (out1 / "sql/ingested_customers.sql").read_text(encoding="utf-8")
+    expected_cast = (
+        "COALESCE(TRY_TO_DATE(signup_date, 'yyyy-MM-dd'), TRY_TO_DATE(signup_date, 'MM/dd/yyyy'))"
+    )
+    assert expected_cast in cust_sql
+    assert "ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY _load_ts DESC)" in cust_sql
+
+    gold_sql = (out1 / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
+    assert "COALESCE(c.tier, 'standard') AS preferred_tier" in gold_sql
+    assert "LEFT JOIN ingested_orders AS o ON c.customer_id = o.customer_id" in gold_sql
+    assert "GROUP BY c.customer_id, COALESCE(c.tier, 'standard')" in gold_sql
+
+    # Check dbt artifacts
+    schema_yml = (out1 / "dbt/models/schema.yml").read_text(encoding="utf-8")
+    assert "to: ref('ingested_customers')" in schema_yml
+    assert 'values: ["standard", "preferred", "enterprise"]' in schema_yml
+
+    dbt_gold_sql = (out1 / "dbt/models/gold_customer_order_summary.sql").read_text(encoding="utf-8")
+    assert "{{ ref('ingested_customers') }} AS c" in dbt_gold_sql
+    assert "LEFT JOIN {{ ref('ingested_orders') }} AS o" in dbt_gold_sql
+
+    dbt_cust_sql = (out1 / "dbt/models/ingested_customers.sql").read_text(encoding="utf-8")
+    assert "{{ source('raw', 'raw_customers') }}" in dbt_cust_sql
+
+    # Evaluate compiled quality suites against fabricated rows
+    orders_suite = _suite_from_json(out1 / "quality/orders.json")
+    executor = TabularQualityExecutor()
+
+    passing_orders = [
+        {
+            "order_id": "O-1",
+            "customer_id": "C-1",
+            "total_cents": 1500,
+            "shipping_region": "us-east",
+        }
+    ]
+    assert executor.evaluate(orders_suite, passing_orders, stage="ingested").passed is True
+
+    failing_orders = [
+        {
+            "order_id": "O-1",
+            "customer_id": "C-1",
+            "total_cents": -10,
+            "shipping_region": None,
+        }
+    ]
+    failed = executor.evaluate(orders_suite, failing_orders, stage="ingested")
+    assert failed.passed is False
+    failed_types = {r.expectation.expectation_type for r in failed.failed_results()}
+    assert {
+        "expect_column_values_to_be_between",
+        "expect_column_values_to_not_be_null",
+    } <= failed_types

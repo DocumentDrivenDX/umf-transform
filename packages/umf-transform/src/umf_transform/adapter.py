@@ -1,0 +1,403 @@
+"""Canonical UMF 0.10.0 adapter for ``umf.transform`` and ``umf.quality``."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from umf_quality.canonical import (
+    extract_module,
+    extract_record_and_fields,
+    is_field_nullable,
+    load_umf_document,
+)
+from umf_transform.ir import LogicalPlan, NodeRole, PlanNode
+
+
+@dataclass(frozen=True)
+class SourceSpec:
+    """Landing source descriptor for an ingested table."""
+
+    relation: str
+    kind: str = "delimited"
+    mode: str = "snapshot"
+    order_by: tuple[str, ...] = ("_load_ts",)
+    external: bool = True
+
+
+@dataclass(frozen=True)
+class ColumnTransform:
+    """Typed projection/cast specification for one target column."""
+
+    name: str
+    scalar_type: str = "string"
+    source_column: str | None = None
+    expression: str | None = None
+    cast_format: str | None = None
+    fallback_formats: tuple[str, ...] = ()
+    precision: int | None = None
+    scale: int | None = None
+    length: int | None = None
+    nullable: bool = True
+
+
+@dataclass(frozen=True)
+class JoinSpec:
+    """Upstream relation join clause for curated/gold models."""
+
+    table: str
+    alias: str | None = None
+    join_type: str = "LEFT"
+    on: str = ""
+
+
+@dataclass(frozen=True)
+class SurvivorshipRule:
+    """Column-level survivorship expression rule (priority/coalesce)."""
+
+    column: str
+    sources: tuple[str, ...]
+    default: str | None = None
+
+
+@dataclass(frozen=True)
+class SurvivorshipSpec:
+    """Record-level survivorship strategy across upstream sources."""
+
+    strategy: str = "coalesce"
+    partition_by: tuple[str, ...] = ()
+    order_by: tuple[str, ...] = ()
+    rules: tuple[SurvivorshipRule, ...] = ()
+
+
+@dataclass
+class TableTransformSpec:
+    """Parsed transformation specification for one UMF table/model."""
+
+    table_name: str
+    node_id: str
+    role: NodeRole
+    document_id: str
+    module_id: str
+    record_name: str
+    primary_key: tuple[str, ...] = ()
+    columns: tuple[ColumnTransform, ...] = ()
+    source: SourceSpec | None = None
+    dependencies: tuple[str, ...] = ()
+    joins: tuple[JoinSpec, ...] = ()
+    base_table: str | None = None
+    base_alias: str | None = None
+    group_by: tuple[str, ...] = ()
+    where: str | None = None
+    survivorship: SurvivorshipSpec | None = None
+    materialization: str = "table"
+    document: dict[str, Any] = field(default_factory=dict)
+
+
+def _transform_ext(node: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(node, Mapping):
+        return {}
+    ext = (node.get("extensions") or {}).get("umf.transform")
+    return dict(ext) if isinstance(ext, Mapping) else {}
+
+
+def _merged_transform_ext(
+    document: Mapping[str, Any],
+    module: Mapping[str, Any],
+    record: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    for layer in (document, module, record):
+        merged.update(_transform_ext(layer))
+    return merged
+
+
+def _resolve_role(raw_role: Any) -> NodeRole:
+    text = str(raw_role or "ingested").lower()
+    if text == "curated":
+        return NodeRole.GOLD
+    return NodeRole(text)
+
+
+def _default_node_id(table_name: str, role: NodeRole, explicit: Any) -> str:
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    if role == NodeRole.INGESTED:
+        return f"ingested_{table_name}"
+    if role == NodeRole.GOLD:
+        return table_name if table_name.startswith("gold_") else f"gold_{table_name}"
+    if role == NodeRole.INTERMEDIATE:
+        return f"int_{table_name}"
+    return table_name
+
+
+def _extract_primary_key(
+    record: Mapping[str, Any] | None,
+    module: Mapping[str, Any],
+) -> tuple[str, ...]:
+    if not isinstance(record, Mapping):
+        return ()
+    by_id = {
+        str(e["id"]): e
+        for e in module.get("elements") or []
+        if isinstance(e, Mapping) and e.get("id")
+    }
+    keys = [k for k in record.get("keys") or [] if isinstance(k, Mapping)]
+    primary = next((k for k in keys if k.get("primary")), keys[0] if keys else None)
+    if primary is None:
+        return ()
+    cols: list[str] = []
+    for ref in primary.get("fields") or []:
+        if not isinstance(ref, Mapping):
+            continue
+        elem = by_id.get(str(ref.get("element", "")))
+        if elem is not None:
+            cols.append(str(elem.get("name") or elem["id"]))
+    return tuple(cols)
+
+
+def _extract_cast_pattern(raw: Any) -> str | None:
+    if isinstance(raw, str) and raw:
+        return raw
+    if isinstance(raw, Mapping) and isinstance(raw.get("pattern"), str):
+        return raw["pattern"]
+    return None
+
+
+def _parse_source(ext: Mapping[str, Any], table_name: str, role: NodeRole) -> SourceSpec | None:
+    raw_source = ext.get("source")
+    if role != NodeRole.INGESTED and not isinstance(raw_source, Mapping):
+        return None
+    src = raw_source if isinstance(raw_source, Mapping) else {}
+    ingestion = ext.get("ingestion") if isinstance(ext.get("ingestion"), Mapping) else {}
+    raw_mode = src.get("mode") or ingestion.get("mode") or "snapshot"
+    mode = "incremental" if str(raw_mode).lower() == "merge" else str(raw_mode).lower()
+    return SourceSpec(
+        relation=str(src.get("relation") or src.get("location") or f"raw_{table_name}"),
+        kind=str(src.get("kind") or "delimited").lower(),
+        mode=mode,
+        order_by=tuple(src.get("orderBy") or ingestion.get("orderBy") or ("_load_ts",)),
+        external=bool(src.get("external", True)),
+    )
+
+
+def _parse_columns(
+    fields: Sequence[Mapping[str, Any]],
+    ext: Mapping[str, Any],
+    context: str,
+) -> tuple[ColumnTransform, ...]:
+    overrides: dict[str, Mapping[str, Any]] = {}
+    for entry in ext.get("columns") or []:
+        if isinstance(entry, Mapping) and entry.get("name"):
+            overrides[str(entry["name"])] = entry
+
+    parsed: list[ColumnTransform] = []
+    for field_elem in fields:
+        name = str(field_elem.get("name") or field_elem["id"])
+        col_ext = _transform_ext(field_elem)
+        deriv = col_ext.get("derivation") if isinstance(col_ext.get("derivation"), Mapping) else {}
+        ov = overrides.get(name, {})
+        facets = field_elem.get("facets")
+        facets_map = facets if isinstance(facets, Mapping) else {}
+        length_spec = facets_map.get("length")
+        length = length_spec.get("max") if isinstance(length_spec, Mapping) else None
+        raw_fallbacks = ov.get("fallbackFormats") or col_ext.get("fallbackFormats") or ()
+        fallbacks = tuple(
+            p for p in (_extract_cast_pattern(item) for item in raw_fallbacks) if p is not None
+        )
+        expr = ov.get("expression") or col_ext.get("expression") or deriv.get("expression")
+        cast_fmt = _extract_cast_pattern(ov.get("castFormat") or col_ext.get("castFormat"))
+        parsed.append(
+            ColumnTransform(
+                name=name,
+                scalar_type=str(field_elem.get("scalarType") or "string").lower(),
+                source_column=ov.get("sourceColumn") or col_ext.get("sourceColumn"),
+                expression=expr if isinstance(expr, str) else None,
+                cast_format=cast_fmt,
+                fallback_formats=fallbacks,
+                precision=facets_map.get("precision"),
+                scale=facets_map.get("scale"),
+                length=length,
+                nullable=is_field_nullable(field_elem, context=context),
+            )
+        )
+    return tuple(parsed)
+
+
+def _parse_joins(ext: Mapping[str, Any]) -> tuple[JoinSpec, ...]:
+    out: list[JoinSpec] = []
+    for item in ext.get("joins") or []:
+        if not isinstance(item, Mapping) or not item.get("table"):
+            continue
+        out.append(
+            JoinSpec(
+                table=str(item["table"]),
+                alias=str(item["alias"]) if item.get("alias") else None,
+                join_type=str(item.get("joinType") or "LEFT").upper(),
+                on=str(item.get("on") or ""),
+            )
+        )
+    return tuple(out)
+
+
+def _parse_survivorship(ext: Mapping[str, Any]) -> SurvivorshipSpec | None:
+    raw = ext.get("survivorship")
+    if not isinstance(raw, Mapping):
+        return None
+    rules = tuple(
+        SurvivorshipRule(
+            column=str(r["column"]),
+            sources=tuple(str(s) for s in r.get("sources") or ()),
+            default=str(r["default"]) if r.get("default") is not None else None,
+        )
+        for r in raw.get("rules") or []
+        if isinstance(r, Mapping) and r.get("column")
+    )
+    return SurvivorshipSpec(
+        strategy=str(raw.get("strategy") or "coalesce").lower(),
+        partition_by=tuple(str(c) for c in raw.get("partitionBy") or ()),
+        order_by=tuple(str(c) for c in raw.get("orderBy") or ()),
+        rules=rules,
+    )
+
+
+def _collect_dependencies(
+    ext: Mapping[str, Any],
+    base_table: str | None,
+    joins: Sequence[JoinSpec],
+) -> tuple[str, ...]:
+    deps: list[str] = []
+    for raw_dep in ext.get("dependencies") or ():
+        dep_name = (
+            str(raw_dep["module"])
+            if isinstance(raw_dep, Mapping) and raw_dep.get("module")
+            else str(raw_dep)
+        )
+        if dep_name and dep_name not in deps:
+            deps.append(dep_name)
+    if base_table and base_table not in deps:
+        deps.append(base_table)
+    for join in joins:
+        if join.table not in deps:
+            deps.append(join.table)
+    return tuple(deps)
+
+
+def parse_transform_document(
+    document: Mapping[str, Any] | str | Path,
+    *,
+    module_id: str | None = None,
+) -> TableTransformSpec:
+    """Parse a canonical UMF 0.10.0 document into a :class:`TableTransformSpec`."""
+    doc = load_umf_document(document)
+    module = extract_module(doc, module_id=module_id)
+    record, fields = extract_record_and_fields(module)
+    ext = _merged_transform_ext(doc, module, record)
+    output = ext.get("output") if isinstance(ext.get("output"), Mapping) else {}
+
+    record_name = str((record.get("name") or record["id"]) if record is not None else module["id"])
+    table_name = str(output.get("tableName") or ext.get("tableName") or record_name.lower())
+    role = _resolve_role(ext.get("stage") or ext.get("role") or ext.get("layer"))
+    node_id = _default_node_id(table_name, role, ext.get("nodeId"))
+    joins = _parse_joins(ext)
+    base_table = str(ext["baseTable"]) if ext.get("baseTable") else None
+    deps = _collect_dependencies(ext, base_table, joins)
+
+    return TableTransformSpec(
+        table_name=table_name,
+        node_id=node_id,
+        role=role,
+        document_id=str(doc.get("id") or module["id"]),
+        module_id=str(module["id"]),
+        record_name=record_name,
+        primary_key=_extract_primary_key(record, module),
+        columns=_parse_columns(fields, ext, context=role.value),
+        source=_parse_source(ext, table_name, role),
+        dependencies=deps,
+        joins=joins,
+        base_table=base_table,
+        base_alias=str(ext["baseAlias"]) if ext.get("baseAlias") else None,
+        group_by=tuple(str(g) for g in ext.get("groupBy") or ()),
+        where=str(ext["where"]) if ext.get("where") else None,
+        survivorship=_parse_survivorship(ext),
+        materialization=str(ext.get("materialization") or "table").lower(),
+        document=doc,
+    )
+
+
+def _resolve_dependency(
+    dep: str,
+    consumer_id: str,
+    by_node: Mapping[str, TableTransformSpec],
+    by_table: Mapping[str, TableTransformSpec],
+) -> str:
+    if dep in by_node:
+        return dep
+    if dep in by_table:
+        return by_table[dep].node_id
+    msg = f"unknown upstream dependency {dep!r} referenced by {consumer_id!r}"
+    raise ValueError(msg)
+
+
+def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
+    """Build and cycle-check a :class:`LogicalPlan` from parsed table specs."""
+    plan = LogicalPlan()
+    by_node = {spec.node_id: spec for spec in specs}
+    by_table = {spec.table_name: spec for spec in specs}
+
+    for spec in specs:
+        deps: set[str] = set()
+        if spec.source is not None:
+            plan.add(
+                PlanNode(
+                    node_id=spec.source.relation,
+                    role=NodeRole.SOURCE,
+                    physical_names={spec.source.relation},
+                    external=spec.source.external,
+                )
+            )
+            deps.add(spec.source.relation)
+
+        for dep in spec.dependencies:
+            deps.add(_resolve_dependency(dep, spec.node_id, by_node, by_table))
+
+        expensive = bool(spec.joins or spec.group_by or spec.survivorship)
+        plan.add(
+            PlanNode(
+                node_id=spec.node_id,
+                role=spec.role,
+                physical_names={spec.node_id, spec.table_name},
+                depends_on=deps,
+                expensive=expensive,
+            )
+        )
+
+    cycle = plan.detect_cycle()
+    if cycle is not None:
+        msg = f"cycle detected in logical plan: {' -> '.join(cycle)}"
+        raise ValueError(msg)
+    return plan
+
+
+def parse_documents(
+    documents: Sequence[Mapping[str, Any] | str | Path],
+) -> tuple[list[TableTransformSpec], LogicalPlan]:
+    """Parse canonical UMF 0.10.0 documents and return specs + validated plan."""
+    specs = [parse_transform_document(doc) for doc in documents]
+    plan = build_logical_plan(specs)
+    return specs, plan
+
+
+__all__ = [
+    "ColumnTransform",
+    "JoinSpec",
+    "SourceSpec",
+    "SurvivorshipRule",
+    "SurvivorshipSpec",
+    "TableTransformSpec",
+    "build_logical_plan",
+    "parse_documents",
+    "parse_transform_document",
+]

@@ -1,0 +1,47 @@
+[project]
+name = "umf-transform-workspace"
+version = "0.1.0a1"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "hatchling>=1.25",
+  "pytest>=8.0",
+  "pyyaml>=6.0",
+  "ruff>=0.8",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/umf-quality", "packages/umf-transform"]
+
+[tool.uv.sources]
+umf-quality = { workspace = true }
+
+[tool.ruff]
+target-version = "py311"
+preview = true
+line-length = 100
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "C901", "PLR0911", "PLR0912", "PLR0915", "PLR0904"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["umf_quality", "umf_transform"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-returns = 6
+max-branches = 9
+max-statements = 40
+max-public-methods = 15
+
+[tool.pytest.ini_options]
+pythonpath = ["packages/umf-quality/src", "packages/umf-transform/src"]
+testpaths = ["tests"]

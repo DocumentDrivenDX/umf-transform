@@ -1,0 +1,202 @@
+"""Tests for umf-quality baseline generation, contextual nullability, evaluation, and profiling."""
+
+from __future__ import annotations
+
+from umf_quality import (
+    Expectation,
+    ExpectationSuite,
+    QualityStage,
+    Severity,
+    TabularQualityExecutor,
+    generate_baseline_suite,
+    is_field_nullable,
+)
+
+
+def _orders_umf_document() -> dict[str, object]:
+    return {
+        "umf": "0.10.0",
+        "id": "commerce.orders",
+        "title": "Commerce Orders",
+        "vocabularies": {"umf.quality": {"version": "0.1.0"}},
+        "modules": [
+            {
+                "id": "orders",
+                "namespace": "commerce.orders",
+                "elements": [
+                    {
+                        "id": "order_id",
+                        "name": "order_id",
+                        "kind": "field",
+                        "scalarType": "string",
+                        "nullability": "required",
+                        "extensions": {
+                            "umf.quality": {
+                                "pattern": "^ORD-[0-9]{4}$",
+                            }
+                        },
+                    },
+                    {
+                        "id": "status",
+                        "name": "status",
+                        "kind": "field",
+                        "scalarType": "string",
+                        "nullability": "required",
+                        "allowedValues": [
+                            {"string": "pending"},
+                            {"string": "shipped"},
+                            {"string": "delivered"},
+                        ],
+                        "extensions": {},
+                    },
+                    {
+                        "id": "total_cents",
+                        "name": "total_cents",
+                        "kind": "field",
+                        "scalarType": "integer",
+                        "nullability": "absent-allowed",
+                        "facets": {
+                            "range": {
+                                "min": {"integerToken": "100"},
+                                "max": {"integerToken": "1000000"},
+                                "minInclusive": True,
+                                "maxInclusive": True,
+                            }
+                        },
+                        "extensions": {
+                            "umf.quality": {
+                                "contextualNullability": {
+                                    "raw": True,
+                                    "ingested": False,
+                                    "checkout": True,
+                                    "fulfillment": False,
+                                }
+                            }
+                        },
+                    },
+                    {
+                        "id": "Order",
+                        "name": "Order",
+                        "kind": "record",
+                        "members": [
+                            {"module": "orders", "element": "order_id"},
+                            {"module": "orders", "element": "status"},
+                            {"module": "orders", "element": "total_cents"},
+                        ],
+                        "keys": [
+                            {
+                                "id": "pk_order",
+                                "name": "pk_order",
+                                "primary": True,
+                                "fields": [{"module": "orders", "element": "order_id"}],
+                            }
+                        ],
+                        "extensions": {
+                            "umf.quality": {
+                                "rowCountBetween": {"min": 1, "max": 1000, "stage": "ingested"}
+                            }
+                        },
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def test_generic_contextual_nullability() -> None:
+    doc = _orders_umf_document()
+    elements = doc["modules"][0]["elements"]  # type: ignore[index]
+    total_cents = elements[2]  # type: ignore[index]
+
+    assert is_field_nullable(total_cents, context="raw") is True
+    assert is_field_nullable(total_cents, context="ingested") is False
+    assert is_field_nullable(total_cents, context="checkout") is True
+    assert is_field_nullable(total_cents, context="fulfillment") is False
+    assert is_field_nullable(total_cents, context="unlisted_context") is True
+
+
+def test_baseline_suite_generation_and_staged_filtering() -> None:
+    doc = _orders_umf_document()
+    suite_raw = generate_baseline_suite(doc, context="raw")
+    suite_ing = generate_baseline_suite(doc, context="ingested")
+
+    raw_not_null_cols = {
+        e.column
+        for e in suite_raw.for_stage(QualityStage.RAW)
+        if e.expectation_type == "expect_column_values_to_not_be_null"
+    }
+    assert "order_id" in raw_not_null_cols
+    assert "total_cents" not in raw_not_null_cols
+
+    ing_not_null_cols = {
+        e.column
+        for e in suite_ing.for_stage(QualityStage.INGESTED)
+        if e.expectation_type == "expect_column_values_to_not_be_null"
+    }
+    assert {"order_id", "status", "total_cents"} <= ing_not_null_cols
+
+    # Deterministic re-generation
+    assert suite_ing.to_dict() == generate_baseline_suite(doc, context="ingested").to_dict()
+
+
+def test_tabular_evaluator_pass_and_fail() -> None:
+    doc = _orders_umf_document()
+    suite = generate_baseline_suite(doc, context="ingested")
+    executor = TabularQualityExecutor()
+
+    good_rows = [
+        {"order_id": "ORD-1001", "status": "pending", "total_cents": 2500},
+        {"order_id": "ORD-1002", "status": "shipped", "total_cents": 4999},
+    ]
+    ok_result = executor.evaluate(suite, good_rows, stage=QualityStage.INGESTED)
+    assert ok_result.passed is True
+    assert ok_result.failed_results() == []
+
+    bad_rows = [
+        {"order_id": "BAD-1", "status": "cancelled", "total_cents": 50},
+        {"order_id": "BAD-1", "status": "pending", "total_cents": None},
+    ]
+    fail_result = executor.evaluate(suite, bad_rows, stage=QualityStage.INGESTED)
+    assert fail_result.passed is False
+    failed_types = {r.expectation.expectation_type for r in fail_result.failed_results()}
+    assert {
+        "expect_column_values_to_match_regex",
+        "expect_column_values_to_be_in_set",
+        "expect_column_values_to_be_between",
+        "expect_column_values_to_not_be_null",
+        "expect_column_values_to_be_unique",
+    } <= failed_types
+
+
+def test_warning_severity_does_not_fail_suite() -> None:
+    suite = ExpectationSuite(
+        name="warn_only",
+        document_id="doc",
+        record_name="Order",
+        expectations=[
+            Expectation(
+                expectation_type="expect_column_values_to_be_in_set",
+                kwargs={"column": "tier", "value_set": ["gold"]},
+                severity=Severity.WARNING,
+                stage=QualityStage.ANY,
+            )
+        ],
+    )
+    res = TabularQualityExecutor().evaluate(suite, [{"tier": "silver"}], stage="ingested")
+    assert res.passed is True
+    assert len(res.failed_results()) == 1
+
+
+def test_profile_rows() -> None:
+    rows = [
+        {"sku": "A-1", "qty": 2, "note": None},
+        {"sku": "A-2", "qty": 5, "note": "fragile"},
+        {"sku": "A-2", "qty": 3, "note": None},
+    ]
+    profile = TabularQualityExecutor().profile_rows(rows, table_name="line_items")
+    assert profile.table_name == "line_items"
+    assert profile.row_count == 3
+    assert profile.columns["qty"].min_value == 2
+    assert profile.columns["qty"].max_value == 5
+    assert profile.columns["note"].null_count == 2
+    assert profile.columns["sku"].distinct_count == 2
