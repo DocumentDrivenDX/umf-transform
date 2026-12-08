@@ -40,6 +40,9 @@ Or via the `umf-transform` CLI:
 uv run umf-transform compile models/*.umf.json --out build/out
 uv run umf-transform verify build/out
 uv run umf-transform validate models/orders.umf.json --data rows.json --stage ingested
+uv run umf-transform bootstrap --table orders --data rows.json --out orders.umf.json
+uv run umf-transform export-excel orders.umf.json --out orders.xlsx
+uv run umf-transform import-excel orders.xlsx --out orders.reviewed.umf.json
 uv run umf-transform migrate-tablespec legacy_table.yaml --out canonical.umf.json
 ```
 

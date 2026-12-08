@@ -17,8 +17,47 @@ import yaml
 from umf_quality.baseline import generate_baseline_suite
 from umf_quality.evaluator import TabularQualityExecutor
 from umf_transform.backbone import verify_manifest_digests
+from umf_transform.bootstrap import bootstrap_from_rows
 from umf_transform.compile import compile_documents
+from umf_transform.excel import export_umf_to_workbook, import_workbook_to_umf
 from umf_transform.legacy_tablespec import convert_legacy_tablespec
+
+
+def _add_authoring_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    migrate_cmd = sub.add_parser(
+        "migrate-tablespec",
+        help="Convert a legacy TableSpec v1.0 YAML/JSON file into canonical UMF 0.10.0.",
+    )
+    migrate_cmd.add_argument("input_path", help="Legacy TableSpec v1.0 YAML or JSON path.")
+    migrate_cmd.add_argument(
+        "--out",
+        required=True,
+        help="Destination path for the converted canonical UMF 0.10.0 JSON document.",
+    )
+
+    boot_cmd = sub.add_parser(
+        "bootstrap",
+        help="Infer a canonical UMF 0.10.0 document + baseline quality suite from JSON rows.",
+    )
+    boot_cmd.add_argument("--table", required=True, help="Target logical table name.")
+    boot_cmd.add_argument("--data", required=True, help="JSON file of sample row objects.")
+    boot_cmd.add_argument("--namespace", default="default", help="Module namespace.")
+    boot_cmd.add_argument("--primary-key", nargs="*", default=None, help="Optional PK columns.")
+    boot_cmd.add_argument("--out", required=True, help="Output canonical UMF 0.10.0 JSON path.")
+
+    exp_cmd = sub.add_parser(
+        "export-excel",
+        help="Export a canonical UMF 0.10.0 document to a reviewable .xlsx workbook.",
+    )
+    exp_cmd.add_argument("umf_doc", help="Canonical UMF 0.10.0 YAML or JSON path.")
+    exp_cmd.add_argument("--out", required=True, help="Destination .xlsx path.")
+
+    imp_cmd = sub.add_parser(
+        "import-excel",
+        help="Import a reviewed .xlsx workbook back into canonical UMF 0.10.0 JSON.",
+    )
+    imp_cmd.add_argument("workbook", help="Source .xlsx workbook path.")
+    imp_cmd.add_argument("--out", required=True, help="Destination UMF 0.10.0 JSON path.")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -73,17 +112,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default="any",
         help="Quality stage to evaluate (default: any).",
     )
-
-    migrate_cmd = sub.add_parser(
-        "migrate-tablespec",
-        help="Convert a legacy TableSpec v1.0 YAML/JSON file into canonical UMF 0.10.0.",
-    )
-    migrate_cmd.add_argument("input_path", help="Legacy TableSpec v1.0 YAML or JSON path.")
-    migrate_cmd.add_argument(
-        "--out",
-        required=True,
-        help="Destination path for the converted canonical UMF 0.10.0 JSON document.",
-    )
+    _add_authoring_subparsers(sub)
     return parser
 
 
@@ -175,6 +204,52 @@ def _run_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_bootstrap(args: argparse.Namespace) -> int:
+    data_path = Path(args.data)
+    if not data_path.is_file():
+        print(f"error: data file not found: {data_path}", file=sys.stderr)
+        return 1
+    try:
+        rows = _load_json_rows(data_path)
+    except (json.JSONDecodeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    doc = bootstrap_from_rows(
+        args.table,
+        rows,
+        namespace=args.namespace,
+        primary_key=args.primary_key,
+    )
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps({"status": "ok", "output": str(out_path), "id": doc["id"]}, indent=2))
+    return 0
+
+
+def _run_export_excel(args: argparse.Namespace) -> int:
+    umf_path = Path(args.umf_doc)
+    if not umf_path.is_file():
+        print(f"error: UMF document not found: {umf_path}", file=sys.stderr)
+        return 1
+    out = export_umf_to_workbook(umf_path, args.out)
+    print(json.dumps({"status": "ok", "output": str(out)}, indent=2))
+    return 0
+
+
+def _run_import_excel(args: argparse.Namespace) -> int:
+    wb_path = Path(args.workbook)
+    if not wb_path.is_file():
+        print(f"error: workbook not found: {wb_path}", file=sys.stderr)
+        return 1
+    doc = import_workbook_to_umf(wb_path)
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps({"status": "ok", "output": str(out_path), "id": doc["id"]}, indent=2))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse CLI arguments and dispatch the requested subcommand."""
     parser = _build_parser()
@@ -184,6 +259,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "verify": _run_verify,
         "validate": _run_validate,
         "migrate-tablespec": _run_migrate,
+        "bootstrap": _run_bootstrap,
+        "export-excel": _run_export_excel,
+        "import-excel": _run_import_excel,
     }
     handler = handlers.get(args.command)
     return handler(args) if handler is not None else 2

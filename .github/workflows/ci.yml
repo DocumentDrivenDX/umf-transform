@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -35,3 +37,21 @@ jobs:
           uv run ruff format --check .
       - name: Tests
         run: uv run pytest -q
+      - name: Wheel build and isolated smoke install
+        run: |
+          uv run python -m build packages/umf-quality --outdir /tmp/umf-dist
+          uv run python -m build packages/umf-transform --outdir /tmp/umf-dist
+          uv run python scripts/smoke_install.py --dist-dir /tmp/umf-dist
+
+  spark-conformance:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --all-packages --python 3.12
+      - name: Run conformance & quality suite with PySpark installed
+        run: uv run --with pyspark pytest -q tests/test_conformance.py tests/test_spark_quality.py

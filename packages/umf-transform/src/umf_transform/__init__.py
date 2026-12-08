@@ -17,7 +17,31 @@ from umf_transform.backbone import (
     run_committed_artifacts,
     verify_manifest_digests,
 )
+from umf_transform.bootstrap import (
+    bootstrap_from_duckdb,
+    bootstrap_from_rows,
+    bootstrap_from_spark_df,
+)
 from umf_transform.compile import compile_documents
+from umf_transform.conformance import (
+    ConformanceMismatch,
+    ConformanceReport,
+    SparkSqlEngine,
+    canonicalize_rows,
+    compare_engine_outputs,
+    run_conformance_suite,
+)
+from umf_transform.excel import export_umf_to_workbook, import_workbook_to_umf
+from umf_transform.ingestion import (
+    DelimitedSourceSpec,
+    JdbcSourceSpec,
+    JsonProjection,
+    JsonSourceSpec,
+    ParquetSourceSpec,
+    SecretReference,
+    emit_source_read_plan,
+    parse_ingestion_source,
+)
 from umf_transform.ir import LogicalEdge, LogicalPlan, NodeRole, PlanNode
 from umf_transform.legacy_tablespec import convert_legacy_tablespec
 from umf_transform.sample_data import generate_sample_rows
@@ -42,14 +66,23 @@ __all__ = [
     "ColumnContract",
     "ColumnTest",
     "ColumnTransform",
+    "ConformanceMismatch",
+    "ConformanceReport",
+    "DelimitedSourceSpec",
     "DuckDbEngine",
+    "JdbcSourceSpec",
     "JoinSpec",
+    "JsonProjection",
+    "JsonSourceSpec",
     "LogicalEdge",
     "LogicalPlan",
     "NodeRole",
+    "ParquetSourceSpec",
     "PlanNode",
     "ResolveTarget",
+    "SecretReference",
     "SourceSpec",
+    "SparkSqlEngine",
     "SqlEngine",
     "StageExecutionReport",
     "SurvivorshipRule",
@@ -57,16 +90,26 @@ __all__ = [
     "TableTransformSpec",
     "accepted_values_tests",
     "adapt_sql_for_duckdb",
+    "bootstrap_from_duckdb",
+    "bootstrap_from_rows",
+    "bootstrap_from_spark_df",
     "build_logical_plan",
+    "canonicalize_rows",
     "column_contracts",
     "column_tests",
+    "compare_engine_outputs",
     "compile_documents",
     "convert_legacy_tablespec",
+    "emit_source_read_plan",
+    "export_umf_to_workbook",
     "generate_sample_rows",
+    "import_workbook_to_umf",
     "parse_documents",
+    "parse_ingestion_source",
     "parse_transform_document",
     "relationship_tests",
     "run_committed_artifacts",
+    "run_conformance_suite",
     "split_sql_statements",
     "verify_manifest_digests",
 ]

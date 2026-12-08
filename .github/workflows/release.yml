@@ -1,0 +1,133 @@
+name: Release
+
+# Runs on a version tag (v0.1.0a1, ...). A manual dispatch builds and
+# smoke-tests without publishing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and smoke-test only. Publishing happens only from a tag push.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --all-packages --python 3.11
+      - name: Version consistency
+        run: uv run python scripts/check_versions.py
+      - name: Lint and format
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: Tests
+        run: uv run pytest -q
+
+  build:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publishing needs a tag
+        if: github.ref_type != 'tag' && inputs.dry_run == false
+        run: |
+          echo "Publishing only happens from a version tag push; re-run with dry_run." >&2
+          exit 1
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --all-packages --python 3.12
+      - name: Verify tag matches workspace version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            uv run python scripts/check_versions.py "${GITHUB_REF_NAME}"
+          else
+            uv run python scripts/check_versions.py
+          fi
+      - name: Build wheels and sdists
+        run: |
+          rm -rf dist
+          uv run --with build python -m build --outdir dist packages/umf-quality
+          uv run --with build python -m build --outdir dist packages/umf-transform
+      - uses: actions/attest-build-provenance@v2
+        if: github.ref_type == 'tag'
+        with:
+          subject-path: dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Smoke-test built wheels in isolated venv
+        run: python scripts/smoke_install.py --dist-dir dist
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: smoke
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+
+  github-release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, 'a') || contains(github.ref_name, 'b') || contains(github.ref_name, 'rc') }}
