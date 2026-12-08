@@ -1,0 +1,495 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 Synaptiq
+"""Cleanroom migration converter from legacy TableSpec v1.0 to canonical UMF 0.10.0."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+_SCALAR_TYPE_MAP: dict[str, str] = {
+    "VARCHAR": "string",
+    "CHAR": "string",
+    "TEXT": "string",
+    "STRING": "string",
+    "INTEGER": "integer",
+    "INT": "integer",
+    "BIGINT": "integer",
+    "SMALLINT": "integer",
+    "TINYINT": "integer",
+    "DECIMAL": "decimal",
+    "NUMERIC": "decimal",
+    "FLOAT": "float",
+    "DOUBLE": "float",
+    "REAL": "float",
+    "DATE": "date",
+    "TIMESTAMP": "timestamp",
+    "DATETIME": "timestamp",
+    "TIME": "time",
+    "BOOLEAN": "boolean",
+    "BOOL": "boolean",
+    "BINARY": "binary",
+    "VARBINARY": "binary",
+    "BYTES": "binary",
+    "UUID": "uuid",
+}
+
+_VALID_STAGES = {"raw", "ingested", "curated", "any"}
+_VALID_SEVERITIES = {"info", "warning", "error", "critical"}
+_VALID_SOURCE_KINDS = {"delimited", "parquet", "json", "jdbc"}
+_VALID_SURVIVORSHIP_STRATEGIES = {
+    "first_non_null",
+    "latest",
+    "highest_priority",
+    "coalesce",
+    "custom",
+}
+
+
+def _to_pascal_case(name: str) -> str:
+    parts = [part for part in name.replace("-", "_").split("_") if part]
+    return "".join(part[:1].upper() + part[1:] for part in parts) or "Record"
+
+
+def _map_scalar_type(raw_type: Any) -> str:
+    upper = str(raw_type or "VARCHAR").strip().upper()
+    base = upper.split("(", 1)[0].strip()
+    return _SCALAR_TYPE_MAP.get(base, "string")
+
+
+_LITERAL_ENCODERS = {
+    "boolean": lambda v: {"boolean": bool(v)},
+    "integer": lambda v: {"integerToken": str(int(v))},
+    "decimal": lambda v: {"decimalToken": str(v)},
+    "float": lambda v: {"floatToken": str(float(v))},
+    "date": lambda v: {"date": str(v)},
+    "time": lambda v: {"time": str(v)},
+    "timestamp": lambda v: {"timestamp": str(v)},
+}
+
+
+def _encode_umf_literal(value: Any, scalar_type: str) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return {"boolean": value}
+    encoder = _LITERAL_ENCODERS.get(scalar_type)
+    return encoder(value) if encoder is not None else {"string": str(value)}
+
+
+def _build_facets(col: Mapping[str, Any], scalar_type: str) -> dict[str, Any]:
+    facets: dict[str, Any] = {}
+    length = col.get("length")
+    if isinstance(length, int) and length >= 1 and scalar_type in {"string", "binary"}:
+        unit = "unicode-scalar" if scalar_type == "string" else "byte"
+        facets["length"] = {"max": length, "unit": unit}
+
+    precision = col.get("precision")
+    if isinstance(precision, int) and precision >= 1 and scalar_type == "decimal":
+        scale_raw = col.get("scale")
+        scale = int(scale_raw) if isinstance(scale_raw, int) and scale_raw >= 0 else 0
+        facets["precision"] = precision
+        facets["scale"] = min(scale, precision)
+
+    return facets
+
+
+def _convert_nullability(raw_nullable: Any) -> tuple[str, dict[str, bool] | None]:
+    if raw_nullable is False:
+        return "required", None
+    if isinstance(raw_nullable, Mapping):
+        ctx_map = {str(k): bool(v) for k, v in raw_nullable.items() if str(k)}
+        if not ctx_map:
+            return "absent-allowed", None
+        core = "required" if all(not flag for flag in ctx_map.values()) else "absent-allowed"
+        return core, ctx_map
+    return "absent-allowed", None
+
+
+def _convert_candidate(cand: Mapping[str, Any], fallback_col: str) -> dict[str, Any]:
+    if isinstance(cand.get("sourceRef"), (str, Mapping)):
+        source_ref: Any = cand["sourceRef"]
+    elif cand.get("table") and cand.get("column"):
+        source_ref = {"module": str(cand["table"]), "element": str(cand["column"])}
+    elif cand.get("column"):
+        source_ref = str(cand["column"])
+    else:
+        source_ref = fallback_col
+
+    out: dict[str, Any] = {"sourceRef": source_ref}
+    if isinstance(cand.get("priority"), int) and cand["priority"] >= 0:
+        out["priority"] = cand["priority"]
+    if isinstance(cand.get("condition"), str) and cand["condition"]:
+        out["condition"] = cand["condition"]
+    return out
+
+
+def _convert_survivorship(raw_surv: Mapping[str, Any]) -> dict[str, Any]:
+    raw_strat = str(raw_surv.get("strategy") or "coalesce").lower()
+    strategy = "latest" if raw_strat == "most_recent" else raw_strat
+    if strategy not in _VALID_SURVIVORSHIP_STRATEGIES:
+        strategy = "custom"
+    surv: dict[str, Any] = {"strategy": strategy}
+    order_by = raw_surv.get("orderBy") or raw_surv.get("order_by")
+    if isinstance(order_by, str) and order_by:
+        surv["orderBy"] = order_by
+    priority_order = raw_surv.get("priorityOrder") or raw_surv.get("priority_order")
+    if isinstance(priority_order, list) and priority_order:
+        surv["priorityOrder"] = [str(item) for item in priority_order if str(item)]
+    return surv
+
+
+def _convert_derivation(col: Mapping[str, Any], col_name: str) -> dict[str, Any] | None:
+    raw = col.get("derivation")
+    if not isinstance(raw, Mapping):
+        expr = col.get("derivation_expression")
+        return {"expression": expr} if isinstance(expr, str) and expr else None
+
+    out: dict[str, Any] = {}
+    if isinstance(raw.get("expression"), (str, Mapping)) and raw["expression"]:
+        out["expression"] = raw["expression"]
+    raw_cands = raw.get("candidates")
+    if isinstance(raw_cands, Sequence) and not isinstance(raw_cands, (str, bytes)):
+        cands = [_convert_candidate(c, col_name) for c in raw_cands if isinstance(c, Mapping)]
+        if cands:
+            out["candidates"] = cands
+    if raw.get("joinVia") or raw.get("join_via"):
+        out["joinVia"] = raw.get("joinVia") or raw.get("join_via")
+    if isinstance(raw.get("survivorship"), Mapping):
+        out["survivorship"] = _convert_survivorship(raw["survivorship"])
+    return out or dict(raw) or None
+
+
+def _build_element_transform_ext(col: Mapping[str, Any], col_name: str) -> dict[str, Any]:
+    transform_ext: dict[str, Any] = {}
+    fmt = col.get("format")
+    if isinstance(fmt, str) and fmt:
+        transform_ext["castFormat"] = fmt
+    elif isinstance(fmt, Mapping) and isinstance(fmt.get("pattern"), str) and fmt["pattern"]:
+        transform_ext["castFormat"] = dict(fmt)
+
+    fallbacks = col.get("fallback_formats")
+    if isinstance(fallbacks, list):
+        cleaned = [str(f) for f in fallbacks if isinstance(f, str) and f]
+        if cleaned:
+            transform_ext["fallbackFormats"] = cleaned
+
+    derivation = _convert_derivation(col, col_name)
+    if derivation is not None:
+        transform_ext["derivation"] = derivation
+
+    if transform_ext and isinstance(col.get("source_column"), str) and col["source_column"]:
+        transform_ext["sourceColumn"] = col["source_column"]
+    return transform_ext
+
+
+def _convert_column_element(col: Mapping[str, Any]) -> dict[str, Any]:
+    col_name = str(col["name"])
+    scalar_type = _map_scalar_type(col.get("data_type"))
+    nullability, ctx_null = _convert_nullability(col.get("nullable"))
+
+    extensions: dict[str, Any] = {}
+    transform_ext = _build_element_transform_ext(col, col_name)
+    if transform_ext:
+        extensions["umf.transform"] = transform_ext
+    if ctx_null is not None:
+        extensions["umf.quality"] = {"contextualNullability": ctx_null}
+
+    elem: dict[str, Any] = {
+        "id": col_name,
+        "name": col_name,
+        "kind": "field",
+        "scalarType": scalar_type,
+        "cardinality": "one",
+        "nullability": nullability,
+        "extensions": extensions,
+    }
+    if isinstance(col.get("description"), str) and col["description"]:
+        elem["description"] = col["description"]
+    facets = _build_facets(col, scalar_type)
+    if facets:
+        elem["facets"] = facets
+    raw_values = col.get("values") or col.get("allowed_values")
+    if isinstance(raw_values, list) and raw_values:
+        encoded = [_encode_umf_literal(v, scalar_type) for v in raw_values]
+        non_null = [v for v in encoded if v is not None]
+        if non_null:
+            elem["allowedValues"] = non_null
+    return elem
+
+
+def _convert_source(
+    legacy: Mapping[str, Any], table_name: str, stage: str
+) -> dict[str, Any] | None:
+    raw_src = legacy.get("source")
+    raw_fmt = legacy.get("file_format")
+    if not isinstance(raw_src, Mapping) and not isinstance(raw_fmt, Mapping):
+        if stage != "ingested":
+            return None
+        return {"kind": "delimited", "relation": f"raw_{table_name}"}
+
+    src_map = raw_src if isinstance(raw_src, Mapping) else {}
+    fmt_map = raw_fmt if isinstance(raw_fmt, Mapping) else {}
+    kind = str(src_map.get("kind") or "delimited").lower()
+    if kind not in _VALID_SOURCE_KINDS:
+        kind = "delimited"
+
+    out: dict[str, Any] = {
+        "kind": kind,
+        "relation": str(src_map.get("relation") or f"raw_{table_name}"),
+    }
+    location = src_map.get("location") or src_map.get("path")
+    if isinstance(location, str) and location:
+        out["location"] = location
+    delimiter = src_map.get("delimiter") if "delimiter" in src_map else fmt_map.get("delimiter")
+    if isinstance(delimiter, str) and delimiter:
+        out["delimiter"] = delimiter
+    header = src_map.get("header") if "header" in src_map else fmt_map.get("header")
+    if isinstance(header, bool):
+        out["header"] = header
+    encoding = src_map.get("encoding") if "encoding" in src_map else fmt_map.get("encoding")
+    if isinstance(encoding, str) and encoding:
+        out["encoding"] = encoding
+    return out
+
+
+def _convert_ingestion(legacy: Mapping[str, Any], has_pk: bool) -> dict[str, Any] | None:
+    raw = legacy.get("ingestion")
+    if not isinstance(raw, Mapping):
+        return None
+    raw_mode = str(raw.get("mode") or "incremental").lower()
+    if raw_mode == "incremental":
+        mode = "merge" if has_pk else "append"
+    elif raw_mode == "snapshot":
+        mode = "overwrite"
+    elif raw_mode in {"append", "overwrite", "merge"}:
+        mode = raw_mode
+    else:
+        mode = "merge" if has_pk else "append"
+
+    out: dict[str, Any] = {"mode": mode}
+    order_by = raw.get("orderBy") or raw.get("order_by")
+    if isinstance(order_by, list) and order_by:
+        out["orderBy"] = [str(item) for item in order_by if str(item)]
+    return out
+
+
+def _extract_mappings(raw_list: Any) -> list[Mapping[str, Any]]:
+    return [item for item in (raw_list or []) if isinstance(item, Mapping)]
+
+
+def _collect_raw_expectations(legacy: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    items: list[Mapping[str, Any]] = []
+    val_rules = legacy.get("validation_rules")
+    if isinstance(val_rules, Mapping):
+        items.extend(_extract_mappings(val_rules.get("expectations")))
+
+    raw_exps = legacy.get("expectations")
+    if isinstance(raw_exps, Mapping):
+        items.extend(_extract_mappings(raw_exps.get("expectations")))
+    elif isinstance(raw_exps, list):
+        items.extend(_extract_mappings(raw_exps))
+
+    qc = legacy.get("quality_checks")
+    for check in _extract_mappings(qc.get("checks") if isinstance(qc, Mapping) else None):
+        if isinstance(check.get("expectation"), Mapping):
+            merged = dict(check["expectation"])
+            for key in ("severity", "description", "tags"):
+                merged.setdefault(key, check.get(key))
+            items.append(merged)
+    return items
+
+
+def _convert_expectations(legacy: Mapping[str, Any], table_name: str) -> list[dict[str, Any]]:
+    converted: list[dict[str, Any]] = []
+    for idx, raw in enumerate(_collect_raw_expectations(legacy), start=1):
+        etype = raw.get("expectationType") or raw.get("type") or raw.get("expectation_type")
+        if not isinstance(etype, str) or not etype:
+            continue
+        meta = raw.get("meta") if isinstance(raw.get("meta"), Mapping) else {}
+        raw_stage = raw.get("stage") or meta.get("validation_stage") or meta.get("stage")
+        stage = str(raw_stage).lower() if raw_stage else "ingested"
+        if stage not in _VALID_STAGES:
+            stage = "ingested"
+
+        raw_sev = raw.get("severity") or meta.get("severity")
+        severity = str(raw_sev).lower() if raw_sev else "error"
+        if severity not in _VALID_SEVERITIES:
+            severity = "error"
+
+        kwargs = dict(raw.get("kwargs") or {})
+        col_part = f"-{kwargs['column']}" if kwargs.get("column") else ""
+        exp_id = str(raw.get("id") or f"{table_name}{col_part}-{idx:03d}")
+        entry: dict[str, Any] = {
+            "id": exp_id,
+            "expectationType": etype,
+            "kwargs": kwargs,
+            "stage": stage,
+            "severity": severity,
+        }
+        desc = raw.get("description") or meta.get("description")
+        if isinstance(desc, str):
+            entry["description"] = desc
+        tags = raw.get("tags") or meta.get("tags")
+        if isinstance(tags, list):
+            clean_tags = [str(t) for t in tags if isinstance(t, str) and t]
+            if clean_tags:
+                entry["tags"] = clean_tags
+        converted.append(entry)
+    return converted
+
+
+def _convert_foreign_keys(legacy: Mapping[str, Any]) -> list[dict[str, Any]]:
+    rels_block = legacy.get("relationships")
+    if not isinstance(rels_block, Mapping):
+        return []
+    out: list[dict[str, Any]] = []
+    for fk in rels_block.get("foreign_keys") or []:
+        if not isinstance(fk, Mapping):
+            continue
+        src_col = fk.get("column")
+        ref_table = fk.get("references_table") or fk.get("referencesTable")
+        ref_col = fk.get("references_column") or fk.get("referencesColumn")
+        if (not ref_table or not ref_col) and isinstance(fk.get("references"), str):
+            parts = fk["references"].split(".", 1)
+            if len(parts) == 2:
+                ref_table, ref_col = parts
+        if not src_col or not ref_table or not ref_col:
+            continue
+        entry: dict[str, Any] = {
+            "column": str(src_col),
+            "referencesTable": str(ref_table),
+            "referencesColumn": str(ref_col),
+        }
+        if fk.get("cross_pipeline") or fk.get("crossPipeline"):
+            entry["crossPipeline"] = True
+        out.append(entry)
+    return out
+
+
+def _build_record_keys(
+    legacy: Mapping[str, Any],
+    table_name: str,
+    module_id: str,
+    field_ids: set[str],
+) -> list[dict[str, Any]]:
+    keys: list[dict[str, Any]] = []
+    pk_cols = [str(c) for c in legacy.get("primary_key") or [] if str(c) in field_ids]
+    if pk_cols:
+        keys.append({
+            "id": f"pk_{table_name}",
+            "name": f"pk_{table_name}",
+            "primary": True,
+            "fields": [{"module": module_id, "element": col} for col in pk_cols],
+        })
+    for idx, raw_uc in enumerate(legacy.get("unique_constraints") or [], start=1):
+        cols = raw_uc if isinstance(raw_uc, list) else [raw_uc]
+        uc_cols = [str(c) for c in cols if str(c) in field_ids]
+        if uc_cols:
+            keys.append({
+                "id": f"uq_{table_name}_{idx}",
+                "name": f"uq_{table_name}_{idx}",
+                "primary": False,
+                "fields": [{"module": module_id, "element": col} for col in uc_cols],
+            })
+    return keys
+
+
+def _collect_gold_dependencies(
+    legacy: Mapping[str, Any], columns: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    deps: list[str] = []
+    derivs = legacy.get("derivations") if isinstance(legacy.get("derivations"), Mapping) else {}
+    for candidate in (derivs.get("base_table"), *(derivs.get("source_tables") or ())):
+        if isinstance(candidate, str) and candidate and candidate not in deps:
+            deps.append(candidate)
+    for col in columns:
+        deriv = col.get("derivation")
+        if not isinstance(deriv, Mapping):
+            continue
+        for cand in deriv.get("candidates") or []:
+            if isinstance(cand, Mapping) and isinstance(cand.get("table"), str):
+                tbl = cand["table"]
+                if tbl and tbl not in deps:
+                    deps.append(tbl)
+    return deps
+
+
+def convert_legacy_tablespec(legacy: Mapping[str, Any]) -> dict[str, Any]:
+    """Convert a legacy TableSpec v1.0 mapping into a canonical UMF 0.10.0 document."""
+    table_name = str(legacy["table_name"])
+    module_id = table_name
+    record_id = _to_pascal_case(table_name)
+    raw_cols = [c for c in legacy.get("columns") or [] if isinstance(c, Mapping) and c.get("name")]
+
+    has_derivations = bool(legacy.get("derivations")) or any(
+        isinstance(c.get("derivation"), Mapping)
+        or bool(c.get("derivation_expression"))
+        or c.get("source") == "derived"
+        for c in raw_cols
+    )
+    stage = "gold" if has_derivations else "ingested"
+
+    field_elements = [_convert_column_element(col) for col in raw_cols]
+    field_ids = {str(elem["id"]) for elem in field_elements}
+    keys = _build_record_keys(legacy, table_name, module_id, field_ids)
+
+    record_element: dict[str, Any] = {
+        "id": record_id,
+        "name": record_id,
+        "kind": "record",
+        "members": [
+            {"module": module_id, "element": fid} for fid in [e["id"] for e in field_elements]
+        ],
+        "extensions": {},
+    }
+    if keys:
+        record_element["keys"] = keys
+    if isinstance(legacy.get("description"), str) and legacy["description"]:
+        record_element["description"] = legacy["description"]
+
+    transform_ext: dict[str, Any] = {
+        "stage": stage,
+        "output": {"tableName": table_name},
+    }
+    source_spec = _convert_source(legacy, table_name, stage)
+    if source_spec is not None:
+        transform_ext["source"] = source_spec
+    ingestion_spec = _convert_ingestion(legacy, has_pk=bool(legacy.get("primary_key")))
+    if ingestion_spec is not None:
+        transform_ext["ingestion"] = ingestion_spec
+    if stage == "gold":
+        deps = _collect_gold_dependencies(legacy, raw_cols)
+        if deps:
+            transform_ext["dependencies"] = deps
+    foreign_keys = _convert_foreign_keys(legacy)
+    if foreign_keys:
+        transform_ext["foreignKeys"] = foreign_keys
+
+    module_extensions: dict[str, Any] = {"umf.transform": transform_ext}
+    expectations = _convert_expectations(legacy, table_name)
+    if expectations:
+        module_extensions["umf.quality"] = {"expectations": expectations}
+
+    module: dict[str, Any] = {
+        "id": module_id,
+        "namespace": f"migrated.{table_name}",
+        "elements": [*field_elements, record_element],
+        "extensions": module_extensions,
+    }
+
+    doc: dict[str, Any] = {
+        "umf": "0.10.0",
+        "id": f"migrated.{table_name}",
+        "vocabularies": {
+            "umf.transform": {"version": "0.1.0"},
+            "umf.quality": {"version": "0.1.0"},
+        },
+        "modules": [module],
+    }
+    if isinstance(legacy.get("description"), str) and legacy["description"]:
+        doc["title"] = legacy["description"]
+    return doc
+
+
+__all__ = ["convert_legacy_tablespec"]

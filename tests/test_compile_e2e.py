@@ -411,3 +411,21 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
         "expect_column_values_to_be_between",
         "expect_column_values_to_not_be_null",
     } <= failed_types
+
+
+def test_compile_e2e_emits_ldp_and_gx_suites(tmp_path: Path) -> None:
+    docs = [_customer_order_summary_doc(), _orders_doc(), _customers_doc()]
+    out_dir = tmp_path / "artifacts"
+    manifest = compile_documents(docs, out_dir, project_name="commerce_pipe")
+
+    assert "ldp/pipeline.json" in manifest["files"]
+    ldp_orders = (out_dir / "ldp/sql/ingested_orders.sql").read_text(encoding="utf-8")
+    assert "CREATE OR REFRESH" in ldp_orders
+    assert "CONSTRAINT" in ldp_orders
+    ldp_gold = (out_dir / "ldp/sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
+    assert "LIVE.ingested_customers" in ldp_gold
+    assert "LIVE.ingested_orders" in ldp_gold
+
+    gx_orders = json.loads((out_dir / "quality/orders.gx.json").read_text(encoding="utf-8"))
+    assert gx_orders["expectation_suite_name"] == "Order_quality_suite"
+    assert len(gx_orders["expectations"]) > 0

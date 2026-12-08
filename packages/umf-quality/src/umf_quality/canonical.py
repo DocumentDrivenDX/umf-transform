@@ -144,7 +144,7 @@ def _parse_declared_item(
     default_stage: QualityStage = QualityStage.INGESTED,
 ) -> Expectation | None:
     """Normalize one declared expectation dict into an :class:`Expectation`."""
-    etype = raw.get("type") or raw.get("expectation_type")
+    etype = raw.get("expectationType") or raw.get("type") or raw.get("expectation_type")
     if not isinstance(etype, str) or not etype:
         return None
     kwargs = dict(raw.get("kwargs") or {})

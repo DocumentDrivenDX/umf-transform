@@ -9,6 +9,7 @@ from umf_quality.canonical import (
     load_umf_document,
 )
 from umf_quality.evaluator import QualityExecutor, TabularQualityExecutor
+from umf_quality.gx_suite import export_gx_suite, import_gx_suite
 from umf_quality.models import (
     ColumnProfile,
     Expectation,
@@ -19,6 +20,12 @@ from umf_quality.models import (
     SuiteResult,
     TableProfile,
 )
+from umf_quality.spark_executor import (
+    SparkNativeQualityExecutor,
+    is_connect_dataframe,
+    select_spark_functions,
+)
+from umf_quality.spark_profiler import SparkNativeProfiler, profile_to_expectations
 
 __all__ = [
     "ColumnProfile",
@@ -28,13 +35,20 @@ __all__ = [
     "QualityExecutor",
     "QualityStage",
     "Severity",
+    "SparkNativeProfiler",
+    "SparkNativeQualityExecutor",
     "SuiteResult",
     "TableProfile",
     "TabularQualityExecutor",
     "decode_umf_literal",
+    "export_gx_suite",
     "extract_baseline_expectations",
     "extract_declared_expectations",
     "generate_baseline_suite",
+    "import_gx_suite",
+    "is_connect_dataframe",
     "is_field_nullable",
     "load_umf_document",
+    "profile_to_expectations",
+    "select_spark_functions",
 ]

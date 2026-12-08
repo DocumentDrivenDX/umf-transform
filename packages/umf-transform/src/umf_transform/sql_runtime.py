@@ -1,0 +1,348 @@
+# Copyright (c) 2026 Synaptiq
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Pure-Python SQL runtime helpers, DuckDB dialect adapter, and engine protocol.
+
+This module intentionally never imports ``umf_transform.adapter``,
+``umf_transform.emitters``, or ``umf_transform.compile``, and lazy-imports
+``duckdb`` only when :class:`DuckDbEngine` is instantiated.
+"""
+
+from __future__ import annotations
+
+import datetime
+import decimal
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any, Protocol, runtime_checkable
+
+_DATE_FORMAT_TOKENS: dict[str, str] = {
+    "yyyy": "%Y",
+    "yy": "%y",
+    "MMMM": "%B",
+    "MMM": "%b",
+    "MM": "%m",
+    "dd": "%d",
+    "HH": "%H",
+    "mm": "%M",
+    "ss": "%S",
+    "SSSSSS": "%f",
+    "SSS": "%f",
+}
+
+_DATE_FORMAT_RE = re.compile("|".join(_DATE_FORMAT_TOKENS))
+_STRING_TYPE_RE = re.compile(r"\bSTRING\b", re.IGNORECASE)
+_TEMPORAL_FN_RE = re.compile(r"\b(TRY_TO_DATE|TRY_TO_TIMESTAMP)\s*\(", re.IGNORECASE)
+
+
+def _scan_quoted(text: str, start: int, quote: str) -> int:
+    """Return index immediately after a SQL quoted literal or identifier."""
+    idx = start + 1
+    length = len(text)
+    while idx < length:
+        if text[idx] == quote:
+            if idx + 1 < length and text[idx + 1] == quote:
+                idx += 2
+                continue
+            return idx + 1
+        idx += 1
+    return length
+
+
+def _scan_line_comment(text: str, start: int) -> int:
+    """Return index immediately after a ``--`` line comment (including newline if present)."""
+    newline = text.find("\n", start + 2)
+    return len(text) if newline == -1 else newline + 1
+
+
+def _scan_block_comment(text: str, start: int) -> int:
+    """Return index immediately after a ``/* ... */`` block comment."""
+    end = text.find("*/", start + 2)
+    return len(text) if end == -1 else end + 2
+
+
+def _consume_non_code(sql: str, idx: int) -> tuple[int, bool]:
+    """Consume whitespace, comment, or quoted token starting at *idx*.
+
+    Returns ``(next_idx, is_code)`` where ``is_code`` is False for whitespace and
+    comments, and True for quoted tokens. Returns ``(idx, True)`` for ordinary
+    unquoted code characters.
+    """
+    ch = sql[idx]
+    if ch.isspace():
+        return idx + 1, False
+    if ch == "-" and idx + 1 < len(sql) and sql[idx + 1] == "-":
+        return _scan_line_comment(sql, idx), False
+    if ch == "/" and idx + 1 < len(sql) and sql[idx + 1] == "*":
+        return _scan_block_comment(sql, idx), False
+    if ch in {"'", '"', "`"}:
+        return _scan_quoted(sql, idx, ch), True
+    return idx, True
+
+
+def split_sql_statements(sql: str) -> list[str]:
+    """Split *sql* into non-empty statements while respecting quotes and comments."""
+    statements: list[str] = []
+    start = 0
+    idx = 0
+    has_code = False
+    length = len(sql)
+
+    while idx < length:
+        next_idx, is_code = _consume_non_code(sql, idx)
+        if next_idx != idx:
+            has_code = has_code or is_code
+            idx = next_idx
+            continue
+        if sql[idx] == ";":
+            if has_code:
+                stmt = sql[start:idx].strip()
+                if stmt:
+                    statements.append(stmt)
+            idx += 1
+            start = idx
+            has_code = False
+            continue
+        has_code = True
+        idx += 1
+
+    if has_code:
+        tail = sql[start:].strip()
+        if tail:
+            statements.append(tail)
+    return statements
+
+
+def _spark_format_to_strptime(fmt: str) -> str:
+    """Convert Spark/Java DateTimeFormatter pattern tokens into DuckDB ``strptime`` tokens."""
+    return _DATE_FORMAT_RE.sub(lambda m: _DATE_FORMAT_TOKENS[m.group(0)], fmt)
+
+
+def _split_call_args(sql: str, open_paren_idx: int) -> tuple[list[str], int]:
+    """Parse balanced function call arguments starting after ``(`` at *open_paren_idx*."""
+    args: list[str] = []
+    arg_start = open_paren_idx + 1
+    idx = arg_start
+    depth = 1
+    length = len(sql)
+
+    while idx < length and depth > 0:
+        ch = sql[idx]
+        if ch in {"'", '"', "`"}:
+            idx = _scan_quoted(sql, idx, ch)
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                args.append(sql[arg_start:idx].strip())
+                return args, idx + 1
+        elif ch == "," and depth == 1:
+            args.append(sql[arg_start:idx].strip())
+            arg_start = idx + 1
+        idx += 1
+
+    msg = "unbalanced parentheses in SQL function call"
+    raise ValueError(msg)
+
+
+def _adapt_temporal_call(fn_name: str, args: list[str]) -> str:
+    """Translate ``TRY_TO_DATE`` / ``TRY_TO_TIMESTAMP`` into DuckDB SQL."""
+    is_date = fn_name.upper() == "TRY_TO_DATE"
+    expr = adapt_sql_for_duckdb(args[0]) if args else ""
+    if len(args) == 1:
+        target_type = "DATE" if is_date else "TIMESTAMP"
+        return f"TRY_CAST({expr} AS {target_type})"
+
+    raw_fmt = args[1].strip()
+    if len(raw_fmt) >= 2 and raw_fmt[0] == "'" and raw_fmt[-1] == "'":
+        inner = raw_fmt[1:-1].replace("''", "'")
+        converted = _spark_format_to_strptime(inner).replace("'", "''")
+        fmt_sql = f"'{converted}'"
+    else:
+        fmt_sql = adapt_sql_for_duckdb(raw_fmt)
+
+    parsed = f"TRY_STRPTIME(CAST({expr} AS VARCHAR), {fmt_sql})"
+    return f"CAST({parsed} AS DATE)" if is_date else parsed
+
+
+def _replace_string_keyword(chunk: str) -> str:
+    """Replace SQL ``STRING`` type keyword with ``VARCHAR`` in an unquoted/uncommented span."""
+    return _STRING_TYPE_RE.sub("VARCHAR", chunk)
+
+
+def adapt_sql_for_duckdb(sql: str) -> str:
+    """Normalize emitted SQL into DuckDB-compatible SQL outside quotes and comments."""
+    out: list[str] = []
+    plain_start = 0
+    idx = 0
+    length = len(sql)
+
+    while idx < length:
+        ch = sql[idx]
+        if ch in {"'", '"', "`"} or (idx + 1 < length and sql[idx : idx + 2] in {"--", "/*"}):
+            if idx > plain_start:
+                out.append(_replace_string_keyword(sql[plain_start:idx]))
+            end_idx = (
+                _scan_quoted(sql, idx, ch)
+                if ch in {"'", '"', "`"}
+                else (
+                    _scan_line_comment(sql, idx)
+                    if sql[idx] == "-"
+                    else _scan_block_comment(sql, idx)
+                )
+            )
+            out.append(sql[idx:end_idx])
+            idx = end_idx
+            plain_start = idx
+            continue
+
+        match = _TEMPORAL_FN_RE.match(sql, idx)
+        if match is not None and (idx == 0 or not (sql[idx - 1].isalnum() or sql[idx - 1] == "_")):
+            if idx > plain_start:
+                out.append(_replace_string_keyword(sql[plain_start:idx]))
+            open_paren_idx = match.end() - 1
+            args, after_call = _split_call_args(sql, open_paren_idx)
+            out.append(_adapt_temporal_call(match.group(1), args))
+            idx = after_call
+            plain_start = idx
+            continue
+
+        idx += 1
+
+    if plain_start < length:
+        out.append(_replace_string_keyword(sql[plain_start:]))
+    return "".join(out)
+
+
+@runtime_checkable
+class SqlEngine(Protocol):
+    """Backend-agnostic SQL execution engine contract."""
+
+    def register_rows(
+        self,
+        table_name: str,
+        rows: Sequence[Mapping[str, Any]],
+    ) -> None:
+        """Register tabular *rows* as a queryable relation named *table_name*."""
+        ...
+
+    def execute_model(self, node_id: str, sql: str) -> None:
+        """Execute committed model *sql* to materialize *node_id*."""
+        ...
+
+    def fetch_rows(self, table_name: str) -> list[dict[str, Any]]:
+        """Fetch materialized rows from *table_name* as column dicts."""
+        ...
+
+
+def _quote_ident(identifier: str) -> str:
+    """Double-quote a SQL identifier safely."""
+    escaped = identifier.replace('"', '""')
+    return f'"{escaped}"'
+
+
+def _infer_duckdb_type(values: Sequence[Any]) -> str:
+    """Infer a DuckDB column type from observed non-null Python values."""
+    non_null = [v for v in values if v is not None]
+    if not non_null:
+        return "VARCHAR"
+
+    rules: tuple[tuple[Any, str], ...] = (
+        (lambda v: isinstance(v, bool), "BOOLEAN"),
+        (lambda v: isinstance(v, int) and not isinstance(v, bool), "BIGINT"),
+        (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool), "DOUBLE"),
+        (lambda v: isinstance(v, decimal.Decimal), "DOUBLE"),
+        (lambda v: isinstance(v, datetime.datetime), "TIMESTAMP"),
+        (
+            lambda v: isinstance(v, datetime.date) and not isinstance(v, datetime.datetime),
+            "DATE",
+        ),
+    )
+    for pred, sql_type in rules:
+        if all(pred(v) for v in non_null):
+            return sql_type
+    return "VARCHAR"
+
+
+def _coerce_cell(value: Any, col_type: str) -> Any:
+    """Coerce a Python value to match the inferred DuckDB column type."""
+    if value is None:
+        return None
+    if col_type == "VARCHAR" and not isinstance(value, str):
+        return str(value)
+    if col_type == "DOUBLE" and isinstance(value, decimal.Decimal):
+        return float(value)
+    return value
+
+
+class DuckDbEngine:
+    """In-process DuckDB implementation of :class:`SqlEngine`.
+
+    Imports ``duckdb`` lazily inside ``__init__`` so importing
+    :mod:`umf_transform` never requires ``duckdb`` to be installed.
+    """
+
+    def __init__(self, database: str = ":memory:") -> None:
+        import duckdb
+
+        self._conn = duckdb.connect(database)
+
+    def register_rows(
+        self,
+        table_name: str,
+        rows: Sequence[Mapping[str, Any]],
+    ) -> None:
+        """Create/replace *table_name* in DuckDB and populate it from *rows*."""
+        if not rows:
+            msg = f"cannot register empty row sequence for table {table_name!r}"
+            raise ValueError(msg)
+
+        columns: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            for key in row:
+                col_name = str(key)
+                if col_name not in seen:
+                    seen.add(col_name)
+                    columns.append(col_name)
+
+        col_types = {col: _infer_duckdb_type([row.get(col) for row in rows]) for col in columns}
+        col_defs = ", ".join(f"{_quote_ident(col)} {col_types[col]}" for col in columns)
+        quoted_table = _quote_ident(table_name)
+        self._conn.execute(f"CREATE OR REPLACE TABLE {quoted_table} ({col_defs})")
+
+        col_list = ", ".join(_quote_ident(col) for col in columns)
+        placeholders = ", ".join("?" for _ in columns)
+        tuples = [
+            tuple(_coerce_cell(row.get(col), col_types[col]) for col in columns) for row in rows
+        ]
+        self._conn.executemany(
+            f"INSERT INTO {quoted_table} ({col_list}) VALUES ({placeholders})",
+            tuples,
+        )
+
+    def execute_model(self, node_id: str, sql: str) -> None:
+        """Split, DuckDB-adapt, and execute committed *sql* for *node_id*."""
+        del node_id
+        for stmt in split_sql_statements(sql):
+            self._conn.execute(adapt_sql_for_duckdb(stmt))
+
+    def fetch_rows(self, table_name: str) -> list[dict[str, Any]]:
+        """Query all rows from *table_name* as dicts."""
+        cursor = self._conn.execute(f"SELECT * FROM {_quote_ident(table_name)}")
+        columns = [desc[0] for desc in (cursor.description or ())]
+        return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+
+    def close(self) -> None:
+        """Close the underlying DuckDB connection."""
+        self._conn.close()
+
+
+__all__ = [
+    "DuckDbEngine",
+    "SqlEngine",
+    "adapt_sql_for_duckdb",
+    "split_sql_statements",
+]

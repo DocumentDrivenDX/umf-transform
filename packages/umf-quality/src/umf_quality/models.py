@@ -19,6 +19,7 @@ class QualityStage(str, Enum):
 class Severity(str, Enum):
     """Severity level of an expectation outcome."""
 
+    CRITICAL = "critical"
     ERROR = "error"
     WARNING = "warning"
     INFO = "info"
@@ -116,8 +117,11 @@ class SuiteResult:
 
     @property
     def passed(self) -> bool:
-        """True when all ``error``-severity expectations succeeded."""
-        return all(r.success or r.expectation.severity != Severity.ERROR for r in self.results)
+        """True when all blocking (``error`` / ``critical``) expectations succeeded."""
+        return all(
+            r.success or r.expectation.severity not in (Severity.ERROR, Severity.CRITICAL)
+            for r in self.results
+        )
 
     def failed_results(self) -> list[ExpectationResult]:
         """Return every expectation result whose ``success`` is False."""

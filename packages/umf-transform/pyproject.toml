@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "umf-transform"
 version = "0.1.0a1"
-description = "Target-agnostic medallion pipeline IR, canonical UMF 0.10.0 adapter, sibling SQL/dbt emitters, and deterministic compile orchestrator"
+description = "Target-agnostic medallion pipeline IR, canonical UMF 0.10.0 adapter, sibling SQL/dbt/LDP emitters, deterministic compiler, and committed-artifact backbone"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT OR Apache-2.0"
@@ -15,6 +15,12 @@ dependencies = [
   "pyyaml>=6.0",
   "umf-quality==0.1.0a1",
 ]
+
+[project.optional-dependencies]
+duckdb = ["duckdb>=1.1"]
+
+[project.scripts]
+umf-transform = "umf_transform.cli:main"
 
 [project.urls]
 Repository = "https://github.com/DocumentDrivenDX/umf-transform"

@@ -9,8 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from umf_quality.baseline import generate_baseline_suite
+from umf_quality.gx_suite import export_gx_suite
+from umf_quality.models import ExpectationSuite
 from umf_transform.adapter import parse_documents
 from umf_transform.emitters.dbt import emit_dbt_project
+from umf_transform.emitters.ldp import emit_ldp_project
 from umf_transform.emitters.sql import emit_sql_for_spec
 
 
@@ -36,6 +39,7 @@ def compile_documents(
     ordered_ids = plan.topological_order()
 
     pending_files: dict[str, str] = {}
+    suites_by_node: dict[str, ExpectationSuite] = {}
 
     for nid in ordered_ids:
         spec = specs_by_node.get(nid)
@@ -47,13 +51,26 @@ def compile_documents(
             module_id=spec.module_id,
             context=spec.role.value,
         )
+        suites_by_node[spec.node_id] = suite
         pending_files[f"quality/{spec.table_name}.json"] = (
             json.dumps(suite.to_dict(), indent=2, sort_keys=True) + "\n"
+        )
+        pending_files[f"quality/{spec.table_name}.gx.json"] = (
+            json.dumps(export_gx_suite(suite), indent=2, sort_keys=True) + "\n"
         )
 
     dbt_project = emit_dbt_project(specs, plan, project_name=project_name)
     for relpath, text in dbt_project.files.items():
         pending_files[f"dbt/{relpath}"] = text
+
+    ldp_project = emit_ldp_project(
+        specs,
+        plan,
+        suites_by_node=suites_by_node,
+        pipeline_name=project_name,
+    )
+    for relpath, text in ldp_project.files.items():
+        pending_files[f"ldp/{relpath}"] = text
 
     file_records: dict[str, dict[str, Any]] = {}
     for relpath in sorted(pending_files):
