@@ -12,8 +12,8 @@
       "kind": "flow",
       "form": "architecture",
       "title": "AIQ Studio Platform Architecture",
-      "question": "How do user entrypoints, agent harnesses, app hosts, query/graph engines, and UMF fit together?",
-      "takeaway": "Builders author UMF apps in UX Builder Studio that run on Batten; operators and agents interact through Tether; analysts and engineers use Arras and umf-transform — all grounded on UMF v0.10.17.",
+      "question": "How do user entrypoints, agent harnesses, app hosts, query/graph engines, and UMF fit together — and what interfaces govern each boundary?",
+      "takeaway": "Builders author UMF apps in UX Builder Studio that run on Batten; operators and agents interact through Tether; analysts and engineers use Arras and umf-transform — all grounded on UMF v0.10.17 with explicit interface contracts.",
       "invariants": [
         {
           "id": "inv-umf-authority",
@@ -135,12 +135,20 @@
               "value": "App Builders"
             },
             {
-              "label": "Vocabularies",
-              "value": "umf.app, umf.ux, umf.connect"
+              "label": "HTTP API",
+              "value": "GET /api/services, GET /api/apps/:id/batten-application, app CRUD & release endpoints"
             },
             {
-              "label": "Packaging",
-              "value": "batten.application, batten.bundle/2"
+              "label": "Realtime / UI Interface",
+              "value": "OUI WebSocket rooms (@ouispec/*) + @ux-builder/app-runtime DataClient contract"
+            },
+            {
+              "label": "UMF Vocabularies",
+              "value": "umf.app 0.1, umf.ux 0.1, umf.connect 0.1 (via @ux-builder/app-definition)"
+            },
+            {
+              "label": "Packaging Contract",
+              "value": "batten.application, batten.host (CONTRACT-014), batten.bundle/2 (CONTRACT-015)"
             },
             {
               "label": "Repository",
@@ -149,8 +157,11 @@
           ],
           "artifacts": [
             "ux-builder-studio/README.md",
+            "ux-builder-studio/docs/helix/02-design/architecture.md",
             "ux-builder-studio/docs/batten-alignment.md",
-            "ux-builder-studio/docs/previews-and-deployments.md"
+            "ux-builder-studio/docs/apps-as-configuration.md",
+            "ux-builder-studio/docs/previews-and-deployments.md",
+            "ux-builder-studio/docs/helix/02-design/adr/ADR-002-act-as-the-signed-in-user.md"
           ]
         },
         {
@@ -173,13 +184,22 @@
               "value": "Business End Users"
             },
             {
-              "label": "Renderer",
-              "value": "@ux-builder/app-runtime (zero per-app code)"
+              "label": "Renderer Interface",
+              "value": "@ux-builder/app-runtime DataClient contract (zero per-app generated code)"
             },
             {
-              "label": "Host",
-              "value": "Batten (local PG18 or Databricks Apps)"
+              "label": "Auth & Governance",
+              "value": "OIDC / Databricks forwarded user token & workspace group role mapping"
+            },
+            {
+              "label": "Deployment Bundle",
+              "value": "batten.bundle/2 archive + batten.application needs + batten.environment bindings"
             }
+          ],
+          "artifacts": [
+            "ux-builder-studio/docs/previews-and-deployments.md",
+            "batten/docs/helix/02-design/contracts/CONTRACT-014-umf-vocabularies.md",
+            "batten/docs/helix/02-design/contracts/CONTRACT-015-local-app-bundle.md"
           ]
         },
         {
@@ -211,17 +231,31 @@
               "value": "Operators & Autonomous Agents"
             },
             {
-              "label": "Packages",
-              "value": "novirhiza-tether, web-api, web-ui, databricks"
+              "label": "Python Client API",
+              "value": "tether.client (ClientHost, async Tether context, ClientLimits, durable send/follow/cancel)"
             },
             {
-              "label": "Session Store",
-              "value": "Local POSIX JSONL or PostgreSQL 18"
+              "label": "Web & HTTP Interfaces",
+              "value": "novirhiza-tether-web-api (HTTP + injected auth), @tether/client, @tether/react, @tether/ui"
             },
             {
-              "label": "Repository",
-              "value": "DocumentDrivenDX/tether"
+              "label": "Runtime Carriers",
+              "value": "Local CLI/TUI, novirhiza-tether-web-ui (ASGI), novirhiza-tether-databricks"
+            },
+            {
+              "label": "Session Persistence",
+              "value": "Local POSIX JSONL journal or optional PostgreSQL 18 session/content history"
+            },
+            {
+              "label": "Docs & Microsite",
+              "value": "https://DocumentDrivenDX.github.io/tether/"
             }
+          ],
+          "artifacts": [
+            "tether/README.md",
+            "tether/docs/helix/01-frame/prd.md",
+            "tether/docs/helix/02-design/solution-designs/SD-001-tether-library-design-and-build-plan.md",
+            "tether/docs/helix/04-build/web-platform-implementation-plan.md"
           ]
         },
         {
@@ -239,13 +273,22 @@
           "summary": "Direct technical interfaces: analysts explore ontology records, relationships, and action audit trails in Arras Graph Browser / GraphQL; data engineers bootstrap schemas, collaborate in Excel workbooks, and compile medallion pipelines via the umf-transform CLI.",
           "attributes": [
             {
-              "label": "Ontology UI",
-              "value": "Arras React Graph Browser & GraphQL"
+              "label": "Ontology UI / Query",
+              "value": "Arras React Graph Browser (CONTRACT-010) & Read-Only GraphQL Console (CONTRACT-006)"
             },
             {
               "label": "Pipeline CLI",
-              "value": "umf-transform (compile, verify, bootstrap, excel)"
+              "value": "umf-transform {compile, verify, validate, bootstrap, export-excel, import-excel, migrate-tablespec}"
+            },
+            {
+              "label": "Workbook Interface",
+              "value": "4-sheet .xlsx round-trip (Overview, Columns, Quality, Relationships) via umf-transform[excel]"
             }
+          ],
+          "artifacts": [
+            "arras/docs/helix/02-design/contracts/CONTRACT-006-console-graphql-surface.md",
+            "arras/docs/helix/02-design/contracts/CONTRACT-010-graph-browser-view-and-search.md",
+            "umf-transform/README.md"
           ]
         },
         {
@@ -262,25 +305,34 @@
           "summary": "Python application SDK and host runtime that runs Studio-built apps with identity, audit trails, bounded concurrency, local object storage, and an ASGI operation registry over UMF/Weft/PostgreSQL 18. Owns batten.application, batten.host, batten.environment, and the platform service inventory.",
           "attributes": [
             {
-              "label": "Packages",
-              "value": "novirhyza-batten, batten-local, batten-storage"
+              "label": "Python APIs",
+              "value": "batten.contracts, batten.runtime, batten.tables (UmfTableProvider), batten.asgi (create_app), batten.storage"
             },
             {
-              "label": "Contracts",
-              "value": "CONTRACT-004, CONTRACT-006, CONTRACT-014, CONTRACT-015"
+              "label": "CLI & Transport",
+              "value": "batten run (local ASGI host on 127.0.0.1:8820), public operation HTTP/JSON endpoints"
             },
             {
-              "label": "Roadmap",
-              "value": "batten.tether, Arras, Truss, Lintel, remote storage"
+              "label": "UMF Vocabularies",
+              "value": "batten.application, batten.host, batten.environment (CONTRACT-014) & docs/services.json"
+            },
+            {
+              "label": "Planned Interfaces",
+              "value": "batten.tether (AgentProvider), Arras ontology provider, Truss storage, Lintel GraphQL, ux-builder binding"
             },
             {
               "label": "Repository",
-              "value": "DocumentDrivenDX/batten"
+              "value": "DocumentDrivenDX/batten (novirhyza-batten, batten-local, batten-storage)"
             }
           ],
           "artifacts": [
-            "batten/README.md",
-            "batten/ROADMAP.md"
+            "batten/docs/helix/02-design/contracts/CONTRACT-001-public-host-api.md",
+            "batten/docs/helix/02-design/contracts/CONTRACT-004-host-profiles.md",
+            "batten/docs/helix/02-design/contracts/CONTRACT-006-object-storage.md",
+            "batten/docs/helix/02-design/contracts/CONTRACT-009-service-discovery-and-binding.md",
+            "batten/docs/helix/02-design/contracts/CONTRACT-012-local-operation-host.md",
+            "batten/docs/helix/02-design/contracts/CONTRACT-014-umf-vocabularies.md",
+            "batten/docs/helix/02-design/contracts/CONTRACT-015-local-app-bundle.md"
           ]
         },
         {
@@ -298,24 +350,36 @@
           "summary": "Embeddable Python ontology interface over UMF types and actions. Serves a read-only GraphQL console, an operator action & audit surface, a React Graph Browser, and an MCP stdio server for agents. Every read compiles Weft SQL and states its exact backend position and freshness (`latest` vs `bulk`).",
           "attributes": [
             {
-              "label": "Surfaces",
-              "value": "GraphQL, Operator API, Graph Browser, MCP stdio"
+              "label": "Public Surfaces",
+              "value": "GraphQL read console, Operator action/audit API, Schema admin API, MCP stdio server, React Graph Browser"
             },
             {
-              "label": "Access Model",
-              "value": "Caller token forwarded; zero cached decisions"
+              "label": "Backend SPI",
+              "value": "Reader & Provider Backend Contract (CONTRACT-004) + arras.conformance.run_corpus"
+            },
+            {
+              "label": "Embedding API",
+              "value": "Host supplies identity/principal mapping & backend placement (CONTRACT-002, CONTRACT-005)"
             },
             {
               "label": "Adapters",
-              "value": "Truss (CI-tested), In-Memory, Ashlar (experimental)"
+              "value": "arras[truss] (CI-tested), In-Memory, arras.adapters.ashlar (experimental)"
             },
             {
               "label": "Repository",
-              "value": "DocumentDrivenDX/arras"
+              "value": "DocumentDrivenDX/arras (pip install arras[truss,umf,devhost,otel])"
             }
           ],
           "artifacts": [
-            "arras/README.md"
+            "arras/docs/helix/02-design/contracts/CONTRACT-001-ontology-interface.md",
+            "arras/docs/helix/02-design/contracts/CONTRACT-002-type-registry-and-placement.md",
+            "arras/docs/helix/02-design/contracts/CONTRACT-003-actions.md",
+            "arras/docs/helix/02-design/contracts/CONTRACT-004-backend-contract.md",
+            "arras/docs/helix/02-design/contracts/CONTRACT-005-embedding-and-lifecycle.md",
+            "arras/docs/helix/02-design/contracts/CONTRACT-006-console-graphql-surface.md",
+            "arras/docs/helix/02-design/contracts/CONTRACT-007-mcp-binding.md",
+            "arras/docs/helix/02-design/contracts/CONTRACT-009-operator-action-and-audit-surface.md",
+            "arras/docs/helix/02-design/contracts/CONTRACT-010-graph-browser-view-and-search.md"
           ]
         },
         {
@@ -350,21 +414,33 @@
           ],
           "attributes": [
             {
-              "label": "Wheels",
-              "value": "umf-transform==0.1.0a1, umf-quality==0.1.0a1"
+              "label": "umf_transform API",
+              "value": "parse_documents, compile_documents, run_committed_artifacts, verify_manifest_digests, bootstrap_from_*, convert_legacy_tablespec, run_conformance_suite"
             },
             {
-              "label": "Contracts",
-              "value": "CONTRACT-084 (umf.transform), CONTRACT-085 (umf.quality)"
+              "label": "umf_quality API",
+              "value": "generate_baseline_suite, TabularQualityExecutor, SparkNativeQualityExecutor, SparkNativeProfiler, profile_to_expectations, export_gx_suite"
+            },
+            {
+              "label": "Artifact Contract",
+              "value": "Pinned manifest.json (SHA-256 digests) + sql/ + dbt/ + ldp/ + quality/*.json & *.gx.json"
+            },
+            {
+              "label": "CLI & Extras",
+              "value": "umf-transform CLI; optional extras [duckdb], [excel], [spark], [all]"
             },
             {
               "label": "Repository",
-              "value": "DocumentDrivenDX/umf-transform"
+              "value": "DocumentDrivenDX/umf-transform (v0.1.0a1)"
             }
           ],
           "artifacts": [
-            "umf-transform/README.md",
-            "umf-transform/docs/helix/02-design/architecture.md"
+            "umf/docs/helix/02-design/contracts/CONTRACT-084-transform.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-085-quality.md",
+            "umf-transform/docs/helix/02-design/architecture.md",
+            "umf-transform/docs/helix/02-design/adr/ADR-001-spec-in-umf-runtime-workspace.md",
+            "umf-transform/packages/umf-transform/README.md",
+            "umf-transform/packages/umf-quality/README.md"
           ]
         },
         {
@@ -383,12 +459,20 @@
           "summary": "Universal UMF-powered SQL compiler built in Rust with native Python (`umf-weft`) and browser WASM bindings. Resolves Weft SQL against pinned UMF modules into typed logical plans and lowers to Truss/PostgreSQL and Ashlar/Databricks SQL with explicit refusals for unsupported semantics.",
           "attributes": [
             {
-              "label": "Bindings",
-              "value": "Rust core, Python (umf-weft), Browser WASM"
+              "label": "Language Interface",
+              "value": "Weft SQL 0.1 (scalar) & 0.2 (application-reads: keyset paging, counts, related reads, typed params)"
             },
             {
-              "label": "Backends",
-              "value": "truss.postgresql.runtime, ashlar.databricks"
+              "label": "Python Bridge",
+              "value": "weft.compile_truss_runtime_json(request_json), weft.compile_truss_postgresql_json(request, composition)"
+            },
+            {
+              "label": "Bindings & Output",
+              "value": "Rust crates/weft-core, Python (umf-weft), Browser WASM -> target SQL + params + decode plan + diagnostics"
+            },
+            {
+              "label": "Backend Contract",
+              "value": "Pluggable backend manifests: truss.postgresql.runtime (0.4.3), ashlar.databricks"
             },
             {
               "label": "Repository",
@@ -396,7 +480,11 @@
             }
           ],
           "artifacts": [
-            "weft/README.md"
+            "weft/docs/helix/02-design/contracts/CONTRACT-001-weft-sql-and-logical-plan.md",
+            "weft/docs/helix/02-design/contracts/CONTRACT-002-backend-interface.md",
+            "weft/docs/helix/02-design/contracts/CONTRACT-003-compile-and-host-boundary.md",
+            "weft/docs/helix/02-design/contracts/CONTRACT-004-application-reads.md",
+            "weft/docs/helix/02-design/contracts/CONTRACT-009-mutation-action-plans.md"
           ]
         },
         {
@@ -414,20 +502,33 @@
           "summary": "Embeddable, property-oriented graph store on PostgreSQL 18.6. Adding UMF types, keys, or edges inserts catalog rows into one generic `truss` schema (never per-type tables or DDL), keeps per-property history in a transactional journal, and exposes an acknowledged change feed.",
           "attributes": [
             {
-              "label": "Package",
-              "value": "umf-truss (Python 3.11+)"
+              "label": "Python Host API",
+              "value": "truss: LocalPostgres, adopt_psycopg_host, create_reference_assembly, CatalogRuntimeConfiguration"
             },
             {
-              "label": "Database",
-              "value": "PostgreSQL 18.6 (pgserver-pg18 or host PG)"
+              "label": "Graph & Feed APIs",
+              "value": "Key-addressed atomic group mutations, Graph Interface (CONTRACT-016), opaque-position ACK feed (CONTRACT-006)"
+            },
+            {
+              "label": "CLI Commands",
+              "value": "truss-local-postgres, truss-migrate, truss-py"
+            },
+            {
+              "label": "Query Handoff",
+              "value": "Weft storage binding (CONTRACT-012) over generic truss catalog schema"
             },
             {
               "label": "Repository",
-              "value": "DocumentDrivenDX/truss"
+              "value": "DocumentDrivenDX/truss (pip install umf-truss[local,native,query])"
             }
           ],
           "artifacts": [
-            "truss/README.md"
+            "truss/packages/python/README.md",
+            "truss/docs/helix/02-design/contracts/CONTRACT-001-storage-layout.md",
+            "truss/docs/helix/02-design/contracts/CONTRACT-006-change-feed.md",
+            "truss/docs/helix/02-design/contracts/CONTRACT-012-weft-storage-handoff.md",
+            "truss/docs/helix/02-design/contracts/CONTRACT-015-host-interface.md",
+            "truss/docs/helix/02-design/contracts/CONTRACT-016-graph-interface.md"
           ]
         },
         {
@@ -445,20 +546,29 @@
           "summary": "Domain-independent property graphs on Unity Catalog managed Delta tables. Supports qualified local Truss-to-Delta ingest with PostgreSQL outbox ACK, publication-bound Weft queries, and immutable GraphFrames / PuppyGraph projections.",
           "attributes": [
             {
-              "label": "Package",
-              "value": "ashlar-graph-toolkit"
+              "label": "CLI Interface",
+              "value": "ashlar {inspect-source, prepare-truss-catalog, configure-supply-chain-native, run-supply-chain-native}"
             },
             {
-              "label": "Projections",
-              "value": "Delta tables, GraphFrames, PuppyGraph"
+              "label": "Table & Resolver API",
+              "value": "8-table Unity Catalog Delta graph layout (CONTRACT-003) & Publication Resolver (CONTRACT-004)"
+            },
+            {
+              "label": "Feed & Query Bounds",
+              "value": "Source/ACK custody (CONTRACT-001), publication-bound Weft reads (CONTRACT-002), GraphFrames/PuppyGraph export"
             },
             {
               "label": "Repository",
-              "value": "DocumentDrivenDX/ashlar"
+              "value": "DocumentDrivenDX/ashlar (ashlar-graph-toolkit)"
             }
           ],
           "artifacts": [
-            "ashlar/README.md"
+            "ashlar/docs/helix/02-design/contracts/CONTRACT-001-publication-boundary.md",
+            "ashlar/docs/helix/02-design/contracts/CONTRACT-002-consumer-read-boundary.md",
+            "ashlar/docs/helix/02-design/contracts/CONTRACT-003-delta-graph-tables.md",
+            "ashlar/docs/helix/02-design/contracts/CONTRACT-004-publication-resolver.md",
+            "ashlar/docs/helix/02-design/contracts/CONTRACT-005-schema-intake.md",
+            "ashlar/docs/helix/02-design/contracts/CONTRACT-006-diagnostics.md"
           ]
         },
         {
@@ -476,13 +586,21 @@
           "summary": "Transactional persistence plane backing Batten hosts (`pgserver-pg18`), Truss (`truss` generic graph schema on PG 18.6), Tether optional PostgreSQL 18 durable session history, and UX Builder Studio (Databricks Lakebase in production, PGlite or local PG locally).",
           "attributes": [
             {
-              "label": "Local Profile",
-              "value": "pgserver-pg18 (private Unix socket, never TCP 5432)"
+              "label": "Local Interface",
+              "value": "pgserver-pg18 (PostgreSQL 18.6 over private Unix socket; never TCP 5432) & PGlite"
             },
             {
-              "label": "Cloud Profile",
-              "value": "Databricks Lakebase (PostgreSQL 18)"
+              "label": "Cloud Interface",
+              "value": "Databricks Lakebase (PostgreSQL 18 TLS, CAN_CONNECT_AND_CREATE + CREATEROLE for RLS)"
+            },
+            {
+              "label": "Driver Contract",
+              "value": "psycopg 3.3 (host owns connection pools; SET ROLE=none for person calls)"
             }
+          ],
+          "artifacts": [
+            "umf/docs/helix/02-design/contracts/CONTRACT-081-table-lifecycle.md",
+            "truss/docs/helix/02-design/contracts/CONTRACT-008-layout-bootstrap.md"
           ]
         },
         {
@@ -500,17 +618,21 @@
           "summary": "Enterprise lakehouse, app hosting, and AI plane: hosts UX Builder Studio, Batten apps, and Tether Databricks carriers; enforces Unity Catalog grants, row filters, and column masks per user; executes Ashlar Delta graphs and umf-transform Spark/LDP pipelines; serves LLM endpoints.",
           "attributes": [
             {
-              "label": "Governance",
-              "value": "Unity Catalog grants, row filters & column masks"
+              "label": "Identity & Auth",
+              "value": "Databricks Apps forwarded user token + SCIM /Me (scopes: sql, catalog.*:read, serving-endpoints)"
             },
             {
-              "label": "Hosting",
-              "value": "Databricks Apps, SQL Warehouse, Serverless Spark / LDP"
+              "label": "Data & Pipeline APIs",
+              "value": "Unity Catalog SQL Warehouse, Delta Lake, Spark Connect / Serverless, Lakeflow Declarative Pipelines (LDP)"
             },
             {
-              "label": "AI",
-              "value": "Model Serving endpoints (called as signed-in user)"
+              "label": "AI & Secrets APIs",
+              "value": "Model Serving (OpenAI-compatible REST, called as user) & Workspace Secret Scopes"
             }
+          ],
+          "artifacts": [
+            "ux-builder-studio/docs/helix/02-design/adr/ADR-002-act-as-the-signed-in-user.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-082-spark-delta4-ddl-realization.md"
           ]
         },
         {
@@ -543,12 +665,20 @@
           ],
           "attributes": [
             {
-              "label": "Release",
-              "value": "v0.10.17 (PyPI, crates.io, npm, GitHub)"
+              "label": "Python APIs",
+              "value": "umf-core (read_document, validate_document, Registry, Extension, execute_adapter, create_action_engine, umf.workflow), umf-codegen, umf-access"
             },
             {
-              "label": "Core Version",
-              "value": "0.10.0"
+              "label": "JS / WASM / Rust / CLI",
+              "value": "@documentdrivendx/umf-core (Node/Bun native addon & browser WASM), crates/umf-core, umf CLI"
+            },
+            {
+              "label": "Format Adapters",
+              "value": "JSON Schema, OpenAPI, Protobuf, Avro, Arrow, Parquet, PostgreSQL SQL, Spark, Delta, Iceberg, dbt, ODCS, TableSpec"
+            },
+            {
+              "label": "Release",
+              "value": "v0.10.17 (PyPI, crates.io, npm, GitHub) · Core 0.10.0"
             },
             {
               "label": "Repository",
@@ -556,10 +686,14 @@
             }
           ],
           "artifacts": [
-            "umf/README.md",
+            "umf/python/README.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-079-unified-python-access.md",
             "umf/docs/helix/02-design/contracts/CONTRACT-081-table-lifecycle.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-082-spark-delta4-ddl-realization.md",
             "umf/docs/helix/02-design/contracts/CONTRACT-084-transform.md",
-            "umf/docs/helix/02-design/contracts/CONTRACT-085-quality.md"
+            "umf/docs/helix/02-design/contracts/CONTRACT-085-quality.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-900-declarative-actions.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-910-workflow-declarations.md"
           ]
         }
       ],
@@ -570,7 +704,10 @@
           "to": "published-apps",
           "label": "authors UMF apps",
           "kind": "data",
-          "summary": "Builders create UMF definitions (records, actions, screens, checks) that publish as end-user apps."
+          "summary": "Builders create UMF definitions (umf.app, umf.ux, umf.connect) that render via @ux-builder/app-runtime.",
+          "artifacts": [
+            "ux-builder-studio/docs/apps-as-configuration.md"
+          ]
         },
         {
           "id": "e-studio-batten",
@@ -578,7 +715,12 @@
           "to": "batten",
           "label": "packages for Batten",
           "kind": "action",
-          "summary": "Studio writes batten.application / batten.bundle/2 specs and reads Batten service inventory."
+          "summary": "Studio writes batten.application / batten.bundle/2 archives and reads Batten service inventory (docs/services.json).",
+          "artifacts": [
+            "ux-builder-studio/docs/batten-alignment.md",
+            "batten/docs/helix/02-design/contracts/CONTRACT-014-umf-vocabularies.md",
+            "batten/docs/helix/02-design/contracts/CONTRACT-015-local-app-bundle.md"
+          ]
         },
         {
           "id": "e-apps-batten",
@@ -586,7 +728,11 @@
           "to": "batten",
           "label": "run on Batten",
           "kind": "action",
-          "summary": "Published business apps execute inside Batten host runtimes locally or in cloud environments."
+          "summary": "Published business apps execute through Batten operation endpoints & host runtime locally or on Databricks Apps.",
+          "artifacts": [
+            "batten/docs/helix/02-design/contracts/CONTRACT-001-public-host-api.md",
+            "batten/docs/helix/02-design/contracts/CONTRACT-012-local-operation-host.md"
+          ]
         },
         {
           "id": "e-tether-batten",
@@ -596,7 +742,11 @@
           "kind": "action",
           "status": "placeholder",
           "statusLabel": "Roadmap (batten.tether)",
-          "summary": "Planned Batten module binding declared app operations as approval-gated Tether agent tools."
+          "summary": "Planned Batten AgentProvider module binding declared app operations as approval-gated Tether tools.",
+          "artifacts": [
+            "batten/docs/helix/02-design/contracts/CONTRACT-004-host-profiles.md",
+            "batten/ROADMAP.md"
+          ]
         },
         {
           "id": "e-tether-arras",
@@ -604,7 +754,10 @@
           "to": "arras",
           "label": "ontology via MCP",
           "kind": "action",
-          "summary": "Agents running in Tether invoke Arras ontology reads and declared actions through its MCP surface."
+          "summary": "Agents running in Tether invoke Arras ontology reads and declared actions through its MCP stdio binding.",
+          "artifacts": [
+            "arras/docs/helix/02-design/contracts/CONTRACT-007-mcp-binding.md"
+          ]
         },
         {
           "id": "e-analyst-arras",
@@ -612,7 +765,11 @@
           "to": "arras",
           "label": "Graph Browser / GraphQL",
           "kind": "action",
-          "summary": "Analysts explore ontology graphs, run GraphQL queries, and review action audit logs."
+          "summary": "Analysts explore ontology graphs, run GraphQL queries, and review action audit logs.",
+          "artifacts": [
+            "arras/docs/helix/02-design/contracts/CONTRACT-006-console-graphql-surface.md",
+            "arras/docs/helix/02-design/contracts/CONTRACT-010-graph-browser-view-and-search.md"
+          ]
         },
         {
           "id": "e-analyst-transform",
@@ -620,7 +777,10 @@
           "to": "umf-transform",
           "label": "CLI, Excel & bootstrap",
           "kind": "action",
-          "summary": "Data engineers bootstrap UMF schemas, edit specs in Excel, and compile committed pipelines."
+          "summary": "Data engineers bootstrap UMF schemas, edit specs in Excel workbooks, and compile committed pipelines.",
+          "artifacts": [
+            "umf-transform/README.md"
+          ]
         },
         {
           "id": "e-batten-arras",
@@ -630,7 +790,10 @@
           "kind": "data",
           "status": "placeholder",
           "statusLabel": "Roadmap",
-          "summary": "Planned shared ontology backend bridging Batten apps and Arras."
+          "summary": "Planned shared ontology backend bridging Batten apps and Arras.",
+          "artifacts": [
+            "batten/ROADMAP.md"
+          ]
         },
         {
           "id": "e-batten-weft",
@@ -638,7 +801,10 @@
           "to": "weft",
           "label": "umf-weft queries",
           "kind": "action",
-          "summary": "Batten local host compiles typed table queries using Weft."
+          "summary": "Batten local host compiles typed table queries using Weft application-read contracts.",
+          "artifacts": [
+            "weft/docs/helix/02-design/contracts/CONTRACT-004-application-reads.md"
+          ]
         },
         {
           "id": "e-batten-truss",
@@ -648,7 +814,10 @@
           "kind": "data",
           "status": "placeholder",
           "statusLabel": "Roadmap",
-          "summary": "Planned Truss graph storage binding alongside Batten relational tables."
+          "summary": "Planned Truss graph storage binding alongside Batten relational tables.",
+          "artifacts": [
+            "batten/ROADMAP.md"
+          ]
         },
         {
           "id": "e-arras-weft",
@@ -656,7 +825,11 @@
           "to": "weft",
           "label": "freshness SQL",
           "kind": "action",
-          "summary": "Arras compiles every graph read as Weft SQL with explicit freshness metadata."
+          "summary": "Arras compiles every graph read as Weft SQL with explicit freshness metadata.",
+          "artifacts": [
+            "arras/docs/helix/02-design/contracts/CONTRACT-001-ontology-interface.md",
+            "weft/docs/helix/02-design/contracts/CONTRACT-001-weft-sql-and-logical-plan.md"
+          ]
         },
         {
           "id": "e-arras-truss",
@@ -664,7 +837,11 @@
           "to": "truss",
           "label": "authoritative store",
           "kind": "data",
-          "summary": "CI-tested Truss adapter serving authoritative reads and applying declared UMF actions."
+          "summary": "CI-tested Truss adapter serving authoritative reads and applying declared UMF actions.",
+          "artifacts": [
+            "arras/docs/helix/02-design/contracts/CONTRACT-004-backend-contract.md",
+            "truss/docs/helix/02-design/contracts/CONTRACT-016-graph-interface.md"
+          ]
         },
         {
           "id": "e-arras-ashlar",
@@ -674,7 +851,11 @@
           "kind": "data",
           "status": "placeholder",
           "statusLabel": "Experimental (not CI-tested)",
-          "summary": "Experimental replica adapter over Unity Catalog Delta; live Truss-to-Ashlar feed is not yet built."
+          "summary": "Experimental replica adapter over Unity Catalog Delta; live Truss-to-Ashlar feed is not yet built.",
+          "artifacts": [
+            "arras/docs/helix/02-design/contracts/CONTRACT-004-backend-contract.md",
+            "ashlar/docs/helix/02-design/contracts/CONTRACT-002-consumer-read-boundary.md"
+          ]
         },
         {
           "id": "e-truss-weft",
@@ -682,7 +863,11 @@
           "to": "weft",
           "label": "relationship queries",
           "kind": "action",
-          "summary": "Truss invokes Weft PG18 runtime bridge to compile relationship queries."
+          "summary": "Truss invokes Weft PG18 runtime bridge (`compile_truss_runtime_json`) to compile relationship queries.",
+          "artifacts": [
+            "truss/docs/helix/02-design/contracts/CONTRACT-012-weft-storage-handoff.md",
+            "weft/docs/helix/02-design/contracts/CONTRACT-002-backend-interface.md"
+          ]
         },
         {
           "id": "e-ashlar-truss",
@@ -690,7 +875,11 @@
           "to": "truss",
           "label": "feed ingest & ACK",
           "kind": "data",
-          "summary": "Ashlar ingests acknowledged change feeds from Truss in qualified local workflows."
+          "summary": "Ashlar ingests acknowledged change feeds from Truss with PostgreSQL outbox ACK custody.",
+          "artifacts": [
+            "truss/docs/helix/02-design/contracts/CONTRACT-006-change-feed.md",
+            "ashlar/docs/helix/02-design/contracts/CONTRACT-001-publication-boundary.md"
+          ]
         },
         {
           "id": "e-ashlar-weft",
@@ -698,7 +887,11 @@
           "to": "weft",
           "label": "publication SQL",
           "kind": "action",
-          "summary": "Ashlar executes publication-bound Weft queries on Databricks SQL / Delta."
+          "summary": "Ashlar executes publication-bound Weft queries on Databricks SQL / Delta.",
+          "artifacts": [
+            "ashlar/docs/helix/02-design/contracts/CONTRACT-002-consumer-read-boundary.md",
+            "weft/docs/helix/02-design/contracts/CONTRACT-003-compile-and-host-boundary.md"
+          ]
         },
         {
           "id": "e-batten-pg",
@@ -706,7 +899,10 @@
           "to": "postgres",
           "label": "pgserver / Lakebase",
           "kind": "data",
-          "summary": "Batten hosts operational UMF tables on PostgreSQL 18 (`pgserver-pg18` locally or Lakebase)."
+          "summary": "Batten hosts operational UMF tables on PostgreSQL 18 (`pgserver-pg18` locally or Lakebase).",
+          "artifacts": [
+            "batten/docs/helix/02-design/contracts/CONTRACT-012-local-operation-host.md"
+          ]
         },
         {
           "id": "e-truss-pg",
@@ -714,7 +910,10 @@
           "to": "postgres",
           "label": "generic PG18 schema",
           "kind": "data",
-          "summary": "Truss persists objects, keys, edges, and property journals in one generic PostgreSQL 18.6 schema."
+          "summary": "Truss persists objects, keys, edges, and property journals in one generic PostgreSQL 18.6 schema.",
+          "artifacts": [
+            "truss/docs/helix/02-design/contracts/CONTRACT-001-storage-layout.md"
+          ]
         },
         {
           "id": "e-tether-pg",
@@ -722,7 +921,10 @@
           "to": "postgres",
           "label": "durable PG18 sessions",
           "kind": "data",
-          "summary": "Optional PostgreSQL 18 session history and content store for Tether."
+          "summary": "Optional PostgreSQL 18 session history and content store for Tether.",
+          "artifacts": [
+            "tether/docs/helix/02-design/solution-designs/SD-001-tether-library-design-and-build-plan.md"
+          ]
         },
         {
           "id": "e-tether-dbx",
@@ -730,7 +932,10 @@
           "to": "databricks",
           "label": "Apps carrier & LLMs",
           "kind": "action",
-          "summary": "Tether runs as a Databricks App (`novirhiza-tether-databricks`) and calls model serving endpoints."
+          "summary": "Tether runs as a Databricks App (`novirhiza-tether-databricks`) and calls model serving endpoints.",
+          "artifacts": [
+            "tether/docs/helix/04-build/web-platform-implementation-plan.md"
+          ]
         },
         {
           "id": "e-ashlar-dbx",
@@ -738,7 +943,10 @@
           "to": "databricks",
           "label": "UC Delta & GraphFrames",
           "kind": "data",
-          "summary": "Ashlar materializes property graphs on Unity Catalog managed Delta tables."
+          "summary": "Ashlar materializes property graphs on Unity Catalog managed Delta tables.",
+          "artifacts": [
+            "ashlar/docs/helix/02-design/contracts/CONTRACT-003-delta-graph-tables.md"
+          ]
         },
         {
           "id": "e-transform-dbx",
@@ -746,7 +954,11 @@
           "to": "databricks",
           "label": "Spark / LDP / quality",
           "kind": "data",
-          "summary": "Emits Databricks LDP pipelines, dbt models, and executes Connect-safe Spark validation & profiling."
+          "summary": "Emits Databricks LDP pipelines, dbt models, and executes Connect-safe Spark validation & profiling.",
+          "artifacts": [
+            "umf/docs/helix/02-design/contracts/CONTRACT-084-transform.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-085-quality.md"
+          ]
         },
         {
           "id": "e-imp-studio-umf",
@@ -766,7 +978,7 @@
           "id": "e-imp-batten-umf",
           "from": "batten",
           "to": "umf",
-          "label": "umf.tables, umf-access, umf-codegen & batten.*",
+          "label": "umf.tables (CONTRACT-081), umf-access, umf-codegen & batten.*",
           "presentation": "implicit"
         },
         {

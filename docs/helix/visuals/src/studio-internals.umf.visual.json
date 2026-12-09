@@ -60,7 +60,17 @@
           "beside": [
             "s-ui"
           ],
-          "summary": "Describes apps to the App Expert, tests previews, or runs released apps with their workspace identity and groups."
+          "summary": "Describes apps to the App Expert, tests previews, or runs released apps with their workspace identity and groups.",
+          "attributes": [
+            {
+              "label": "Auth Modes",
+              "value": "STUDIO_AUTH={databricks, databricks-cli, oidc, local, none}"
+            },
+            {
+              "label": "Forwarded Headers",
+              "value": "Workspace user token & OIDC/SCIM group claims"
+            }
+          ]
         },
         {
           "id": "s-ui",
@@ -68,13 +78,25 @@
           "detail": "Vite UI • ux-builder widgets • DataClient",
           "group": "s-tier-ui",
           "role": "own",
-          "provider": "custom",
           "status": "built",
           "beside": [
             "s-user",
             "s-realtime"
           ],
-          "summary": "Renders Studio rooms and live app previews directly from UMF definitions using only ux-builder widgets and design tokens."
+          "summary": "Renders Studio rooms and live app previews directly from UMF definitions using only ux-builder widgets and design tokens.",
+          "attributes": [
+            {
+              "label": "Data Interface",
+              "value": "@ux-builder/app-runtime DataClient contract"
+            },
+            {
+              "label": "UI System",
+              "value": "vendor/ux-builder (@ux-builder/ui, tokens, visuals, engine)"
+            }
+          ],
+          "artifacts": [
+            "ux-builder-studio/packages/app-runtime/package.json"
+          ]
         },
         {
           "id": "s-realtime",
@@ -87,7 +109,20 @@
           "beside": [
             "s-ui"
           ],
-          "summary": "WebSocket room server synchronizing tab state, file attachments, and streaming App Expert turns."
+          "summary": "WebSocket room server synchronizing tab state, file attachments, and streaming App Expert turns.",
+          "attributes": [
+            {
+              "label": "Transport",
+              "value": "WebSocket rooms + Redis/Valkey pub-sub (@ouispec/agent-realtime 0.58.0)"
+            },
+            {
+              "label": "Manifest",
+              "value": "apps/studio/oui.config.json (verified by npm run oui:check)"
+            }
+          ],
+          "artifacts": [
+            "ux-builder-studio/apps/studio/oui.config.json"
+          ]
         },
         {
           "id": "s-api",
@@ -95,12 +130,25 @@
           "detail": "Node 22 • auth, catalog, releases, schedules",
           "group": "s-tier-server",
           "role": "own",
-          "provider": "custom",
           "status": "built",
           "beside": [
             "s-umf"
           ],
-          "summary": "Handles sign-in, SCIM groups, release migrations, scheduled runs, Inbox notifications, headless Chromium brand capture, and scoped umf.connect HTTP calls."
+          "summary": "Handles sign-in, SCIM groups, release migrations, scheduled runs, Inbox notifications, headless Chromium brand capture, and scoped umf.connect HTTP calls.",
+          "attributes": [
+            {
+              "label": "Entrypoint",
+              "value": "Node 22 HTTP server (apps/studio/server/main.mjs)"
+            },
+            {
+              "label": "Integration Owners",
+              "value": "server/auth.ts, catalog/unity.ts, host.ts, db.ts, schedules.ts, notifications.ts"
+            }
+          ],
+          "artifacts": [
+            "ux-builder-studio/docs/helix/02-design/architecture.md",
+            "ux-builder-studio/docs/helix/02-design/adr/ADR-006-scheduled-runs-act-as-the-app.md"
+          ]
         },
         {
           "id": "s-umf",
@@ -114,20 +162,46 @@
             "s-api",
             "s-agent"
           ],
-          "summary": "Validates every typed studio operation against UMF vocabularies, runs behavioral checks before release, deploys app tables, and generates batten.application docs."
+          "summary": "Validates every typed studio operation against UMF vocabularies, runs behavioral checks before release, deploys app tables, and generates batten.application docs.",
+          "attributes": [
+            {
+              "label": "Vocabularies",
+              "value": "umf.app 0.1, umf.ux 0.1, umf.connect 0.1, umf.actions (registered via UMF Registry)"
+            },
+            {
+              "label": "Worker Process",
+              "value": "umf-worker.mjs over @umf/core SDK (validation, checks, table DDL)"
+            }
+          ],
+          "artifacts": [
+            "ux-builder-studio/packages/app-definition/package.json",
+            "ux-builder-studio/docs/helix/02-design/adr/ADR-001-apps-are-umf-configuration.md"
+          ]
         },
         {
           "id": "s-agent",
           "label": "App Expert (Agent Worker)",
           "detail": "@ouispec/agent-worker • tool turns",
           "group": "s-tier-server",
-          "role": "own",
-          "provider": "custom",
+          "role": "process",
           "status": "built",
           "beside": [
             "s-umf"
           ],
-          "summary": "Executes conversational turns over OUI, reads Batten service readiness, and applies typed studio operations."
+          "summary": "Executes conversational turns over OUI, reads Batten service readiness, and applies typed studio operations.",
+          "attributes": [
+            {
+              "label": "Runtime",
+              "value": "@ouispec/agent-worker (loopback HTTP + OUI rooms)"
+            },
+            {
+              "label": "Model Interface",
+              "value": "Per-turn modelFactory acting as the signed-in user (server/agent/model.ts)"
+            }
+          ],
+          "artifacts": [
+            "ux-builder-studio/docs/helix/02-design/adr/ADR-002-act-as-the-signed-in-user.md"
+          ]
         },
         {
           "id": "s-pg",
@@ -140,7 +214,17 @@
           "beside": [
             "s-uc"
           ],
-          "summary": "Stores studio records and each app schema deployed by UMF (Lakebase in Databricks Apps; PGlite or local PG18 locally)."
+          "summary": "Stores studio records and each app schema deployed by UMF (Lakebase in Databricks Apps; PGlite or local PG18 locally).",
+          "attributes": [
+            {
+              "label": "Databricks Resource",
+              "value": "postgres (CAN_CONNECT_AND_CREATE + CREATEROLE for per-app RLS)"
+            },
+            {
+              "label": "State Tables",
+              "value": "Studio metadata, app releases, studio.app_usage, per-app UMF tables"
+            }
+          ]
         },
         {
           "id": "s-uc",
@@ -154,21 +238,44 @@
             "s-pg",
             "s-batten"
           ],
-          "summary": "Resolves user identity/groups and executes reporting & data-management SQL with the caller token."
+          "summary": "Resolves user identity/groups and executes reporting & data-management SQL with the caller token.",
+          "attributes": [
+            {
+              "label": "User Auth Scopes",
+              "value": "sql, catalog.catalogs:read, catalog.schemas:read, catalog.tables:read"
+            },
+            {
+              "label": "Databricks Resource",
+              "value": "sql-warehouse (CAN_USE) + SCIM /Me"
+            }
+          ]
         },
         {
           "id": "s-batten",
           "label": "Batten Host & Profiles",
           "detail": "batten.host • services.json • batten run",
           "group": "s-tier-backends",
-          "role": "own",
-          "provider": "custom",
+          "role": "platform",
           "status": "built",
           "beside": [
             "s-uc",
             "s-ext"
           ],
-          "summary": "Supplies Batten service inventory, host profiles, local batten.bundle/2 execution, and future Databricks environment publishing."
+          "summary": "Supplies Batten service inventory, host profiles, local batten.bundle/2 execution, and future Databricks environment publishing.",
+          "attributes": [
+            {
+              "label": "Documents",
+              "value": "deploy/studio.application.umf.json & deploy/hosts/*.host.umf.json"
+            },
+            {
+              "label": "Local Preview CLI",
+              "value": "npm run batten:local -- <app id> (packages batten.bundle/2 & runs batten run)"
+            }
+          ],
+          "artifacts": [
+            "ux-builder-studio/docs/batten-alignment.md",
+            "ux-builder-studio/docs/previews-and-deployments.md"
+          ]
         },
         {
           "id": "s-ext",
@@ -181,7 +288,17 @@
           "beside": [
             "s-batten"
           ],
-          "summary": "Workspace Model Serving endpoint (called as the signed-in user) plus declarative HTTPS third-party APIs with scoped secrets."
+          "summary": "Workspace Model Serving endpoint (called as the signed-in user) plus declarative HTTPS third-party APIs with scoped secrets.",
+          "attributes": [
+            {
+              "label": "Model Interface",
+              "value": "OpenAI-compatible REST endpoint (scope: serving.serving-endpoints, CAN_QUERY)"
+            },
+            {
+              "label": "Connector Secrets",
+              "value": "batten.secrets/1 resolved per call from STUDIO_SECRET_SCOPE (default uxstudio-apps)"
+            }
+          ]
         }
       ],
       "edges": [

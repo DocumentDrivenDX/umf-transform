@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 1247" width="1360" height="1247" role="img" aria-labelledby="aiq-studio-ecosystem-title" class="uxb-visual uxb-visual--flow-architecture uxb-visual--compact" data-visual="aiq-studio-ecosystem" style="font-family:Quicksand, &quot;Helvetica Neue&quot;, Helvetica, Arial, sans-serif">
 <title id="aiq-studio-ecosystem-title">AIQ Studio Platform Architecture</title>
-<desc>Builders author UMF apps in UX Builder Studio that run on Batten; operators and agents interact through Tether; analysts and engineers use Arras and umf-transform — all grounded on UMF v0.10.17.</desc>
+<desc>Builders author UMF apps in UX Builder Studio that run on Batten; operators and agents interact through Tether; analysts and engineers use Arras and umf-transform — all grounded on UMF v0.10.17 with explicit interface contracts.</desc>
 <rect x="0" y="0" width="1360" height="1247" style="fill:#FFFFFF"/>
 <text x="680" y="14" text-anchor="middle" style="fill:#312A29;font-size:12px;font-weight:700">AIQ Studio Platform Architecture</text>
 <g class="uxb-group" id="aiq-studio-ecosystem--zone-entrypoints" data-id="zone-entrypoints" data-role="zone" data-tier="1"><rect x="20" y="28" width="1320" height="234" rx="6" style="fill:#F6F5F5;stroke:#6F6A69;stroke-width:1px;stroke-opacity:0.45"/><text style="fill:#494F5B;font-size:11.5px;font-weight:700;letter-spacing:0.05em"><tspan x="30" y="46">USER ENTRYPOINTS &amp; INTERFACES</tspan></text></g>
