@@ -1,0 +1,357 @@
+{
+  "umf": "0.10.0",
+  "id": "visual:studio-internals",
+  "vocabularies": {
+    "umf.visual": {
+      "version": "1.5.0"
+    }
+  },
+  "extensions": {
+    "umf.visual": {
+      "id": "studio-internals",
+      "kind": "flow",
+      "form": "architecture",
+      "title": "UX Builder Studio — Runtime Internals",
+      "question": "How do Studio UI, OUI rooms, App Expert, UMF Worker, Batten host profiles, and Databricks services collaborate?",
+      "takeaway": "Every builder edit is validated as a UMF operation, rendered by ux-builder widgets, and packaged for Batten while catalog and LLM calls run strictly as the signed-in user (ADR-002).",
+      "invariants": [
+        {
+          "id": "inv-adr001",
+          "label": "ADR-001",
+          "value": "Apps are UMF config",
+          "detail": "Apps are stored and versioned as UMF definitions (umf.app, umf.ux, umf.connect), never generated source files."
+        },
+        {
+          "id": "inv-adr002",
+          "label": "ADR-002",
+          "value": "Act as signed-in user",
+          "detail": "SCIM identity, Unity Catalog SQL, and Model Serving calls forward the user token; service principals are restricted to maintenance exceptions."
+        }
+      ],
+      "groups": [
+        {
+          "id": "s-tier-ui",
+          "label": "Interaction & Realtime",
+          "role": "zone",
+          "tier": 1
+        },
+        {
+          "id": "s-tier-server",
+          "label": "Studio Server & Workers",
+          "role": "zone",
+          "tier": 2
+        },
+        {
+          "id": "s-tier-backends",
+          "label": "Batten Host, Storage & Workspace Services",
+          "role": "zone",
+          "tier": 3
+        }
+      ],
+      "nodes": [
+        {
+          "id": "s-user",
+          "label": "Builder / App User",
+          "detail": "HTTPS browser session",
+          "group": "s-tier-ui",
+          "role": "actor",
+          "provider": "user",
+          "status": "built",
+          "beside": [
+            "s-ui"
+          ],
+          "summary": "Describes apps to the App Expert, tests previews, or runs released apps with their workspace identity and groups."
+        },
+        {
+          "id": "s-ui",
+          "label": "Studio UI + app-runtime",
+          "detail": "Vite UI • ux-builder widgets • DataClient",
+          "group": "s-tier-ui",
+          "role": "own",
+          "provider": "custom",
+          "status": "built",
+          "beside": [
+            "s-user",
+            "s-realtime"
+          ],
+          "summary": "Renders Studio rooms and live app previews directly from UMF definitions using only ux-builder widgets and design tokens."
+        },
+        {
+          "id": "s-realtime",
+          "label": "OUI Realtime + Valkey",
+          "detail": "@ouispec/agent-realtime • Redis/Valkey",
+          "group": "s-tier-ui",
+          "role": "own",
+          "provider": "external",
+          "status": "built",
+          "beside": [
+            "s-ui"
+          ],
+          "summary": "WebSocket room server synchronizing tab state, file attachments, and streaming App Expert turns."
+        },
+        {
+          "id": "s-api",
+          "label": "Studio API Server",
+          "detail": "Node 22 • auth, catalog, releases, schedules",
+          "group": "s-tier-server",
+          "role": "own",
+          "provider": "custom",
+          "status": "built",
+          "beside": [
+            "s-umf"
+          ],
+          "summary": "Handles sign-in, SCIM groups, release migrations, scheduled runs, Inbox notifications, headless Chromium brand capture, and scoped umf.connect HTTP calls."
+        },
+        {
+          "id": "s-umf",
+          "label": "app-definition + UMF Worker",
+          "detail": "umf.app / ux / connect • @umf/core SDK",
+          "group": "s-tier-server",
+          "role": "own",
+          "provider": "umf",
+          "status": "built",
+          "beside": [
+            "s-api",
+            "s-agent"
+          ],
+          "summary": "Validates every typed studio operation against UMF vocabularies, runs behavioral checks before release, deploys app tables, and generates batten.application docs."
+        },
+        {
+          "id": "s-agent",
+          "label": "App Expert (Agent Worker)",
+          "detail": "@ouispec/agent-worker • tool turns",
+          "group": "s-tier-server",
+          "role": "own",
+          "provider": "custom",
+          "status": "built",
+          "beside": [
+            "s-umf"
+          ],
+          "summary": "Executes conversational turns over OUI, reads Batten service readiness, and applies typed studio operations."
+        },
+        {
+          "id": "s-pg",
+          "label": "PostgreSQL / Lakebase",
+          "detail": "Studio state & per-app schemas + RLS",
+          "group": "s-tier-backends",
+          "role": "store",
+          "provider": "postgres",
+          "status": "built",
+          "beside": [
+            "s-uc"
+          ],
+          "summary": "Stores studio records and each app schema deployed by UMF (Lakebase in Databricks Apps; PGlite or local PG18 locally)."
+        },
+        {
+          "id": "s-uc",
+          "label": "Unity Catalog & Sign-in",
+          "detail": "SQL Warehouse • SCIM / OIDC",
+          "group": "s-tier-backends",
+          "role": "platform",
+          "provider": "databricks",
+          "status": "built",
+          "beside": [
+            "s-pg",
+            "s-batten"
+          ],
+          "summary": "Resolves user identity/groups and executes reporting & data-management SQL with the caller token."
+        },
+        {
+          "id": "s-batten",
+          "label": "Batten Host & Profiles",
+          "detail": "batten.host • services.json • batten run",
+          "group": "s-tier-backends",
+          "role": "own",
+          "provider": "custom",
+          "status": "built",
+          "beside": [
+            "s-uc",
+            "s-ext"
+          ],
+          "summary": "Supplies Batten service inventory, host profiles, local batten.bundle/2 execution, and future Databricks environment publishing."
+        },
+        {
+          "id": "s-ext",
+          "label": "Models & External APIs",
+          "detail": "Model Serving • umf.connect HTTPS",
+          "group": "s-tier-backends",
+          "role": "external",
+          "provider": "databricks",
+          "status": "built",
+          "beside": [
+            "s-batten"
+          ],
+          "summary": "Workspace Model Serving endpoint (called as the signed-in user) plus declarative HTTPS third-party APIs with scoped secrets."
+        }
+      ],
+      "edges": [
+        {
+          "id": "se-1",
+          "from": "s-user",
+          "to": "s-ui",
+          "label": "HTTPS",
+          "kind": "action"
+        },
+        {
+          "id": "se-2",
+          "from": "s-ui",
+          "to": "s-api",
+          "label": "HTTP API",
+          "kind": "action"
+        },
+        {
+          "id": "se-3",
+          "from": "s-ui",
+          "to": "s-realtime",
+          "label": "WebSocket",
+          "kind": "data",
+          "bidirectional": true
+        },
+        {
+          "id": "se-4",
+          "from": "s-realtime",
+          "to": "s-agent",
+          "label": "turns & rooms",
+          "kind": "data",
+          "bidirectional": true
+        },
+        {
+          "id": "se-5",
+          "from": "s-agent",
+          "to": "s-api",
+          "label": "typed ops",
+          "kind": "action"
+        },
+        {
+          "id": "se-6",
+          "from": "s-api",
+          "to": "s-umf",
+          "label": "validate & checks",
+          "kind": "action"
+        },
+        {
+          "id": "se-7",
+          "from": "s-api",
+          "to": "s-pg",
+          "label": "Postgres",
+          "kind": "data"
+        },
+        {
+          "id": "se-8",
+          "from": "s-umf",
+          "to": "s-pg",
+          "label": "deploy tables",
+          "kind": "action"
+        },
+        {
+          "id": "se-9",
+          "from": "s-api",
+          "to": "s-uc",
+          "label": "SQL & SCIM (user token)",
+          "kind": "data"
+        },
+        {
+          "id": "se-10",
+          "from": "s-umf",
+          "to": "s-batten",
+          "label": "batten.application",
+          "kind": "data"
+        },
+        {
+          "id": "se-11",
+          "from": "s-agent",
+          "to": "s-ext",
+          "label": "model API (user)",
+          "kind": "action"
+        },
+        {
+          "id": "se-12",
+          "from": "s-api",
+          "to": "s-ext",
+          "label": "umf.connect",
+          "kind": "action"
+        },
+        {
+          "id": "se-13",
+          "from": "s-batten",
+          "to": "s-uc",
+          "label": "publish env",
+          "kind": "action",
+          "status": "placeholder",
+          "statusLabel": "Next (batten.environment)"
+        }
+      ],
+      "flows": [
+        {
+          "id": "sf-author",
+          "title": "Conversational App Edit",
+          "summary": "How a builder prompt becomes a validated UMF change and live preview.",
+          "steps": [
+            {
+              "id": "sf1",
+              "title": "Send message in Studio UI",
+              "caption": "Builder sends a message; OUI Realtime delivers it to the App Expert worker.",
+              "focus": [
+                "s-user",
+                "se-1",
+                "s-ui",
+                "se-3",
+                "s-realtime",
+                "se-4",
+                "s-agent"
+              ]
+            },
+            {
+              "id": "sf2",
+              "title": "Call Model Serving as user",
+              "caption": "App Expert calls Databricks Model Serving with the builder token and issues typed operations to the API server.",
+              "focus": [
+                "s-agent",
+                "se-11",
+                "s-ext",
+                "se-5",
+                "s-api"
+              ]
+            },
+            {
+              "id": "sf3",
+              "title": "Validate, deploy & package",
+              "caption": "UMF Worker validates against umf.app/ux/connect, deploys tables to Postgres/Lakebase, and emits batten.application.",
+              "focus": [
+                "s-api",
+                "se-6",
+                "s-umf",
+                "se-8",
+                "s-pg",
+                "se-10",
+                "s-batten"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sf-catalog",
+          "title": "Governed Catalog Read (ADR-002)",
+          "summary": "How reporting and data-management apps read Unity Catalog strictly as the signed-in user.",
+          "steps": [
+            {
+              "id": "sc1",
+              "title": "Forward user token",
+              "caption": "Studio API resolves caller identity/groups via SCIM /Me and forwards the token to Unity Catalog SQL Warehouse.",
+              "focus": [
+                "s-user",
+                "se-1",
+                "s-ui",
+                "se-2",
+                "s-api",
+                "se-9",
+                "s-uc"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "modules": []
+}

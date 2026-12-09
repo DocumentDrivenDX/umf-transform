@@ -59,34 +59,9 @@ assert result.passed
 
 ## Ecosystem
 
-```mermaid
-flowchart TB
-  UMF["umf (0.10.0 metamodel + spec/extensions: umf.tables, umf.transform, umf.quality)"]
-  WEFT["weft (universal UMF-powered SQL compiler)"]
-  UMF_Q["umf-quality (portable baseline + staged quality & profiling)"]
-  UMF_T["umf-transform (medallion IR, SQL/dbt/LDP emitters, DuckDB backbone)"]
-  TRUSS["truss (PostgreSQL property-oriented graph store)"]
-  ASHLAR["ashlar (Databricks/Delta property graph adapters)"]
-  ARRAS["arras (ontology interface & read/action runtime)"]
-  BATTEN["batten (application SDK & local host)"]
-  UXB["ux-builder-studio (design-first UI platform)"]
-  TS["tablespec (legacy Spark/Delta pipeline precursor)"]
+![Platform Architecture](docs/helix/visuals/ecosystem.svg)
 
-  UMF --> WEFT
-  UMF --> UMF_Q
-  UMF --> UMF_T
-  UMF_Q --> UMF_T
-  WEFT --> TRUSS
-  WEFT --> ASHLAR
-  TRUSS --> ARRAS
-  ASHLAR --> ARRAS
-  UMF_Q --> BATTEN
-  UMF_Q --> ASHLAR
-  UMF_Q --> UXB
-  ARRAS --> BATTEN
-  UXB -. optional UI binding .-> BATTEN
-  TS -. cleanroom lineage .-> UMF_T
-```
+*Rendered with `@documentdrivendx/umf-visual` `0.9.0` from [`docs/helix/visuals/src/ecosystem.umf.visual.json`](docs/helix/visuals/src/ecosystem.umf.visual.json) · [Interactive HTML explorer](docs/helix/visuals/architecture.html)*
 
 | Repository / Package | Responsibility | Relationship to `umf-transform` |
 |---|---|---|
@@ -98,8 +73,9 @@ flowchart TB
 | `truss` | Embeddable PostgreSQL 18 property-oriented graph store driven by UMF. | Sibling consumer of `umf` and `weft`. |
 | `ashlar` | Domain-independent property graphs on Unity Catalog managed Delta tables. | Can reuse `umf-quality` for Connect-safe data validation and profiling over Delta sources. |
 | `arras` | Ontology interface (UMF types, actions, freshness-aware reads) over Truss and Ashlar. | Downstream runtime in the UMF ecosystem. |
-| `batten` | Application SDK with UMF/Weft/PostgreSQL local host, ASGI registry, and object store. | Can embed `umf-quality` directly without pulling in medallion SQL/dbt emitters. |
-| `ux-builder-studio` | Design-first UI platform and component/blueprint studio. | Can inspect `umf-quality` profiles and expectation results as portable JSON/dataclasses. |
+| `batten` | Application SDK with UMF/Weft/PostgreSQL local host, ASGI registry, and object store. | Hosts apps built by `ux-builder-studio`; can embed `umf-quality` directly without pulling in medallion SQL/dbt emitters. |
+| `tether` | Agent harness interface (`novirhiza-tether` `0.3.2`) with typed tools, policy/approval gates, durable sessions, Web UI, TUI, and Databricks Apps carrier. | Connects operators and agents to Arras MCP tools and planned `batten.tether` app operations. |
+| `ux-builder-studio` | Conversational app authoring studio (`umf.app`, `umf.ux`, `umf.connect`, `ux-builder`, OUI). | Builds declarative UMF business apps that run on `batten`; can inspect `umf-quality` profiles and expectation results. |
 | `tablespec` | Legacy domain-heavy Spark/Databricks pipeline toolkit. | Historical inspiration only; `umf-transform` is a cleanroom `MIT OR Apache-2.0` rebuild over canonical UMF 0.10.0 with zero domain-specific assumptions. |
 
 ## Documentation

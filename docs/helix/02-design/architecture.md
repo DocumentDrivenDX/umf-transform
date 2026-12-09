@@ -14,6 +14,10 @@ ddx:
 
 # Architecture: `umf-transform` & `umf-quality`
 
+![Platform Architecture](../visuals/ecosystem.svg)
+
+*Rendered with `@documentdrivendx/umf-visual` `0.9.0` from [`../visuals/src/ecosystem.umf.visual.json`](../visuals/src/ecosystem.umf.visual.json) · [Interactive HTML explorer](../visuals/architecture.html)*
+
 ## Architectural Overview (Option 3 Split)
 
 The UMF transformation and quality architecture splits specification ownership from runtime packaging:

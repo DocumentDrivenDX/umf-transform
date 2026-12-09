@@ -1,0 +1,986 @@
+{
+  "umf": "0.10.0",
+  "id": "visual:aiq-studio-ecosystem",
+  "vocabularies": {
+    "umf.visual": {
+      "version": "1.5.0"
+    }
+  },
+  "extensions": {
+    "umf.visual": {
+      "id": "aiq-studio-ecosystem",
+      "kind": "flow",
+      "form": "architecture",
+      "title": "AIQ Studio Platform Architecture",
+      "question": "How do user entrypoints, agent harnesses, app hosts, query/graph engines, and UMF fit together?",
+      "takeaway": "Builders author UMF apps in UX Builder Studio that run on Batten; operators and agents interact through Tether; analysts and engineers use Arras and umf-transform — all grounded on UMF v0.10.17.",
+      "invariants": [
+        {
+          "id": "inv-umf-authority",
+          "label": "Single Metamodel",
+          "value": "UMF 0.10.0 (v0.10.17)",
+          "detail": "UMF owns schema semantics, validation, and adapters. Sibling runtimes never redefine metamodel meaning or silently drop unknown extensions.",
+          "scope": [
+            "umf",
+            "batten",
+            "arras",
+            "umf-transform",
+            "weft",
+            "truss",
+            "ashlar"
+          ]
+        },
+        {
+          "id": "inv-user-identity",
+          "label": "Act as Signed-In User",
+          "value": "No cached auth",
+          "detail": "UX Builder Studio (ADR-002), Batten, and Arras forward the caller token so Unity Catalog grants, row filters, and column masks always apply.",
+          "scope": [
+            "studio",
+            "published-apps",
+            "batten",
+            "arras",
+            "databricks"
+          ]
+        },
+        {
+          "id": "inv-committed-artifacts",
+          "label": "Committed Artifacts",
+          "value": "SHA-256 verified",
+          "detail": "umf-transform compiles deterministic SQL, dbt, LDP, and quality suites once; the runtime backbone verifies SHA-256 digests and never re-derives from UMF.",
+          "scope": [
+            "umf-transform"
+          ]
+        },
+        {
+          "id": "inv-generic-graph",
+          "label": "Zero Per-Type DDL",
+          "value": "Catalog rows only",
+          "detail": "Truss stores UMF types, keys, and edges as catalog rows in one generic PostgreSQL 18.6 schema with per-property history and an ACKed change feed.",
+          "scope": [
+            "truss",
+            "postgres"
+          ]
+        }
+      ],
+      "groups": [
+        {
+          "id": "zone-entrypoints",
+          "label": "User Entrypoints & Interfaces",
+          "detail": "Where builders, end users, operators, agents, analysts, and data engineers enter the platform",
+          "role": "zone",
+          "tier": 1,
+          "summary": "Top-level human and agent surfaces. UX Builder Studio creates declarative UMF apps that run on Batten; Tether is the agent harness interface across Web, TUI, and API."
+        },
+        {
+          "id": "zone-services",
+          "label": "Application Host, Ontology & Transform Services",
+          "detail": "Domain runtimes and batch/quality compilers consuming canonical UMF 0.10.0",
+          "role": "zone",
+          "tier": 2,
+          "summary": "Batten hosts Studio-built business apps; Arras exposes freshness-stating ontology GraphQL/MCP surfaces; umf-transform compiles medallion pipelines and runs Connect-safe quality checks."
+        },
+        {
+          "id": "zone-engines",
+          "label": "Query Compiler & Graph Storage Engines",
+          "detail": "UMF-powered SQL lowering and transactional / analytical property graphs",
+          "role": "zone",
+          "tier": 3,
+          "summary": "Weft lowers Weft SQL to Truss (PostgreSQL 18.6) and Ashlar (Databricks Unity Catalog Delta) without duplicating metamodel semantics."
+        },
+        {
+          "id": "zone-planes",
+          "label": "Data & AI Platforms",
+          "detail": "Underlying transactional databases, governed lakehouse, app hosting, and model serving",
+          "role": "zone",
+          "tier": 4,
+          "summary": "PostgreSQL 18 / Lakebase and Databricks / Unity Catalog supply durable storage, identity, SQL execution, and LLM endpoints."
+        },
+        {
+          "id": "zone-foundation",
+          "label": "Shared Metamodel Foundation",
+          "detail": "Consumed across every layer above (implicit foundation bindings)",
+          "role": "foundation",
+          "tier": 5,
+          "summary": "UMF (Rust core + Python/Node/WASM bindings) is the shared foundation that every service, compiler, and app definition builds on."
+        }
+      ],
+      "nodes": [
+        {
+          "id": "studio",
+          "label": "UX Builder Studio",
+          "detail": "Builders • authors UMF apps for Batten",
+          "group": "zone-entrypoints",
+          "role": "own",
+          "status": "built",
+          "statusLabel": "Active (Local & Databricks App)",
+          "beside": [
+            "published-apps"
+          ],
+          "drilldown": "studio-internals",
+          "summary": "Conversational app-authoring studio where builders describe business apps to the App Expert (powered by OUI). Produces pure UMF definitions (umf.app, umf.ux, umf.connect) rendered with ux-builder widgets and packaged as batten.application / batten.bundle/2 artifacts that run on Batten.",
+          "parts": [
+            {
+              "label": "App Expert (OUI)",
+              "detail": "Realtime rooms & typed ops"
+            },
+            {
+              "label": "ux-builder UI",
+              "detail": "Tokens, themes & widgets"
+            }
+          ],
+          "attributes": [
+            {
+              "label": "Audience",
+              "value": "App Builders"
+            },
+            {
+              "label": "Vocabularies",
+              "value": "umf.app, umf.ux, umf.connect"
+            },
+            {
+              "label": "Packaging",
+              "value": "batten.application, batten.bundle/2"
+            },
+            {
+              "label": "Repository",
+              "value": "DocumentDrivenDX/ux-builder-studio"
+            }
+          ],
+          "artifacts": [
+            "ux-builder-studio/README.md",
+            "ux-builder-studio/docs/batten-alignment.md",
+            "ux-builder-studio/docs/previews-and-deployments.md"
+          ]
+        },
+        {
+          "id": "published-apps",
+          "label": "Published Business Apps",
+          "detail": "End users • UMF apps hosted on Batten",
+          "group": "zone-entrypoints",
+          "role": "actor",
+          "provider": "user",
+          "status": "built",
+          "statusLabel": "Hosted Runtime Surface",
+          "beside": [
+            "studio",
+            "tether"
+          ],
+          "summary": "Live reporting, data-management, and custom-data business applications built in UX Builder Studio and executed by Batten locally (`batten run`) or deployed to Databricks Apps / cloud environments. Every catalog query runs as the signed-in user.",
+          "attributes": [
+            {
+              "label": "Audience",
+              "value": "Business End Users"
+            },
+            {
+              "label": "Renderer",
+              "value": "@ux-builder/app-runtime (zero per-app code)"
+            },
+            {
+              "label": "Host",
+              "value": "Batten (local PG18 or Databricks Apps)"
+            }
+          ]
+        },
+        {
+          "id": "tether",
+          "label": "Tether (Agent Harness)",
+          "detail": "Operators & Agents • Web UI, TUI, API",
+          "group": "zone-entrypoints",
+          "role": "process",
+          "status": "built",
+          "statusLabel": "Released v0.3.2 (PyPI)",
+          "beside": [
+            "published-apps",
+            "analyst-tools"
+          ],
+          "summary": "The platform agent harness interface (`novirhiza-tether`). Integrates Pydantic AI with typed tools, execution policies, human approval gates, and durable replayable sessions (local JSONL or PostgreSQL 18) across Web UI, Terminal UI, HTTP API, and Databricks Apps carrier.",
+          "parts": [
+            {
+              "label": "Web UI / TUI / API",
+              "detail": "@tether/react, web-api, CLI"
+            },
+            {
+              "label": "Policy & Approvals",
+              "detail": "Typed tools & durable sessions"
+            }
+          ],
+          "attributes": [
+            {
+              "label": "Audience",
+              "value": "Operators & Autonomous Agents"
+            },
+            {
+              "label": "Packages",
+              "value": "novirhiza-tether, web-api, web-ui, databricks"
+            },
+            {
+              "label": "Session Store",
+              "value": "Local POSIX JSONL or PostgreSQL 18"
+            },
+            {
+              "label": "Repository",
+              "value": "DocumentDrivenDX/tether"
+            }
+          ]
+        },
+        {
+          "id": "analyst-tools",
+          "label": "Browser / CLI / Excel",
+          "detail": "Analysts & Data Engineers",
+          "group": "zone-entrypoints",
+          "role": "actor",
+          "provider": "user",
+          "status": "built",
+          "statusLabel": "Technical Entrypoints",
+          "beside": [
+            "tether"
+          ],
+          "summary": "Direct technical interfaces: analysts explore ontology records, relationships, and action audit trails in Arras Graph Browser / GraphQL; data engineers bootstrap schemas, collaborate in Excel workbooks, and compile medallion pipelines via the umf-transform CLI.",
+          "attributes": [
+            {
+              "label": "Ontology UI",
+              "value": "Arras React Graph Browser & GraphQL"
+            },
+            {
+              "label": "Pipeline CLI",
+              "value": "umf-transform (compile, verify, bootstrap, excel)"
+            }
+          ]
+        },
+        {
+          "id": "batten",
+          "label": "Batten",
+          "detail": "App SDK, host runtime & service inventory",
+          "group": "zone-services",
+          "role": "platform",
+          "status": "built",
+          "statusLabel": "Alpha v0.1.0a3",
+          "beside": [
+            "arras"
+          ],
+          "summary": "Python application SDK and host runtime that runs Studio-built apps with identity, audit trails, bounded concurrency, local object storage, and an ASGI operation registry over UMF/Weft/PostgreSQL 18. Owns batten.application, batten.host, batten.environment, and the platform service inventory.",
+          "attributes": [
+            {
+              "label": "Packages",
+              "value": "novirhyza-batten, batten-local, batten-storage"
+            },
+            {
+              "label": "Contracts",
+              "value": "CONTRACT-004, CONTRACT-006, CONTRACT-014, CONTRACT-015"
+            },
+            {
+              "label": "Roadmap",
+              "value": "batten.tether, Arras, Truss, Lintel, remote storage"
+            },
+            {
+              "label": "Repository",
+              "value": "DocumentDrivenDX/batten"
+            }
+          ],
+          "artifacts": [
+            "batten/README.md",
+            "batten/ROADMAP.md"
+          ]
+        },
+        {
+          "id": "arras",
+          "label": "Arras",
+          "detail": "Ontology API, GraphQL, Browser & MCP",
+          "group": "zone-services",
+          "role": "own",
+          "status": "built",
+          "statusLabel": "Beta (0.x)",
+          "beside": [
+            "batten",
+            "umf-transform"
+          ],
+          "summary": "Embeddable Python ontology interface over UMF types and actions. Serves a read-only GraphQL console, an operator action & audit surface, a React Graph Browser, and an MCP stdio server for agents. Every read compiles Weft SQL and states its exact backend position and freshness (`latest` vs `bulk`).",
+          "attributes": [
+            {
+              "label": "Surfaces",
+              "value": "GraphQL, Operator API, Graph Browser, MCP stdio"
+            },
+            {
+              "label": "Access Model",
+              "value": "Caller token forwarded; zero cached decisions"
+            },
+            {
+              "label": "Adapters",
+              "value": "Truss (CI-tested), In-Memory, Ashlar (experimental)"
+            },
+            {
+              "label": "Repository",
+              "value": "DocumentDrivenDX/arras"
+            }
+          ],
+          "artifacts": [
+            "arras/README.md"
+          ]
+        },
+        {
+          "id": "umf-transform",
+          "label": "umf-transform Workspace",
+          "detail": "Cleanroom medallion compiler & quality",
+          "group": "zone-services",
+          "role": "process",
+          "status": "built",
+          "statusLabel": "Released v0.1.0a1 (GitHub)",
+          "beside": [
+            "arras"
+          ],
+          "summary": "Cleanroom two-wheel workspace replacing legacy tablespec under MIT OR Apache-2.0. Compiles canonical UMF 0.10.0 + umf.transform / umf.quality specs into deterministic committed SQL, dbt, Databricks LDP, and GX suites, executed via an isolated DuckDB/Spark backbone and Connect-safe quality runtime.",
+          "parts": [
+            {
+              "label": "umf-transform",
+              "detail": "IR, SQL/dbt/LDP, DuckDB backbone",
+              "items": [
+                "bootstrap & ingestion",
+                "Excel round-trip & CLI"
+              ]
+            },
+            {
+              "label": "umf-quality",
+              "detail": "Connect-safe Spark & GX suites",
+              "items": [
+                "JVM-free Spark profiler",
+                "Generic contextual nullability"
+              ]
+            }
+          ],
+          "attributes": [
+            {
+              "label": "Wheels",
+              "value": "umf-transform==0.1.0a1, umf-quality==0.1.0a1"
+            },
+            {
+              "label": "Contracts",
+              "value": "CONTRACT-084 (umf.transform), CONTRACT-085 (umf.quality)"
+            },
+            {
+              "label": "Repository",
+              "value": "DocumentDrivenDX/umf-transform"
+            }
+          ],
+          "artifacts": [
+            "umf-transform/README.md",
+            "umf-transform/docs/helix/02-design/architecture.md"
+          ]
+        },
+        {
+          "id": "weft",
+          "label": "Weft",
+          "detail": "UMF SQL dialect & Rust compiler",
+          "group": "zone-engines",
+          "role": "own",
+          "provider": "rust",
+          "status": "built",
+          "statusLabel": "Rust 0.1/0.2 Compiler",
+          "beside": [
+            "truss",
+            "ashlar"
+          ],
+          "summary": "Universal UMF-powered SQL compiler built in Rust with native Python (`umf-weft`) and browser WASM bindings. Resolves Weft SQL against pinned UMF modules into typed logical plans and lowers to Truss/PostgreSQL and Ashlar/Databricks SQL with explicit refusals for unsupported semantics.",
+          "attributes": [
+            {
+              "label": "Bindings",
+              "value": "Rust core, Python (umf-weft), Browser WASM"
+            },
+            {
+              "label": "Backends",
+              "value": "truss.postgresql.runtime, ashlar.databricks"
+            },
+            {
+              "label": "Repository",
+              "value": "DocumentDrivenDX/weft"
+            }
+          ],
+          "artifacts": [
+            "weft/README.md"
+          ]
+        },
+        {
+          "id": "truss",
+          "label": "Truss",
+          "detail": "PG18 property graph, journal & ACK feed",
+          "group": "zone-engines",
+          "role": "store",
+          "provider": "postgres",
+          "status": "built",
+          "statusLabel": "Experimental (umf-truss)",
+          "beside": [
+            "weft"
+          ],
+          "summary": "Embeddable, property-oriented graph store on PostgreSQL 18.6. Adding UMF types, keys, or edges inserts catalog rows into one generic `truss` schema (never per-type tables or DDL), keeps per-property history in a transactional journal, and exposes an acknowledged change feed.",
+          "attributes": [
+            {
+              "label": "Package",
+              "value": "umf-truss (Python 3.11+)"
+            },
+            {
+              "label": "Database",
+              "value": "PostgreSQL 18.6 (pgserver-pg18 or host PG)"
+            },
+            {
+              "label": "Repository",
+              "value": "DocumentDrivenDX/truss"
+            }
+          ],
+          "artifacts": [
+            "truss/README.md"
+          ]
+        },
+        {
+          "id": "ashlar",
+          "label": "Ashlar",
+          "detail": "Databricks Delta property graph toolkit",
+          "group": "zone-engines",
+          "role": "store",
+          "provider": "databricks",
+          "status": "built",
+          "statusLabel": "Dev Toolkit",
+          "beside": [
+            "weft"
+          ],
+          "summary": "Domain-independent property graphs on Unity Catalog managed Delta tables. Supports qualified local Truss-to-Delta ingest with PostgreSQL outbox ACK, publication-bound Weft queries, and immutable GraphFrames / PuppyGraph projections.",
+          "attributes": [
+            {
+              "label": "Package",
+              "value": "ashlar-graph-toolkit"
+            },
+            {
+              "label": "Projections",
+              "value": "Delta tables, GraphFrames, PuppyGraph"
+            },
+            {
+              "label": "Repository",
+              "value": "DocumentDrivenDX/ashlar"
+            }
+          ],
+          "artifacts": [
+            "ashlar/README.md"
+          ]
+        },
+        {
+          "id": "postgres",
+          "label": "PostgreSQL 18 / Lakebase",
+          "detail": "pgserver-pg18 • Lakebase • PGlite",
+          "group": "zone-planes",
+          "role": "platform",
+          "provider": "postgres",
+          "status": "built",
+          "statusLabel": "Transactional Data Plane",
+          "beside": [
+            "databricks"
+          ],
+          "summary": "Transactional persistence plane backing Batten hosts (`pgserver-pg18`), Truss (`truss` generic graph schema on PG 18.6), Tether optional PostgreSQL 18 durable session history, and UX Builder Studio (Databricks Lakebase in production, PGlite or local PG locally).",
+          "attributes": [
+            {
+              "label": "Local Profile",
+              "value": "pgserver-pg18 (private Unix socket, never TCP 5432)"
+            },
+            {
+              "label": "Cloud Profile",
+              "value": "Databricks Lakebase (PostgreSQL 18)"
+            }
+          ]
+        },
+        {
+          "id": "databricks",
+          "label": "Databricks / Unity Catalog",
+          "detail": "Delta • SQL Warehouse • Apps • Model Serving",
+          "group": "zone-planes",
+          "role": "platform",
+          "provider": "databricks",
+          "status": "built",
+          "statusLabel": "Lakehouse & AI Plane",
+          "beside": [
+            "postgres"
+          ],
+          "summary": "Enterprise lakehouse, app hosting, and AI plane: hosts UX Builder Studio, Batten apps, and Tether Databricks carriers; enforces Unity Catalog grants, row filters, and column masks per user; executes Ashlar Delta graphs and umf-transform Spark/LDP pipelines; serves LLM endpoints.",
+          "attributes": [
+            {
+              "label": "Governance",
+              "value": "Unity Catalog grants, row filters & column masks"
+            },
+            {
+              "label": "Hosting",
+              "value": "Databricks Apps, SQL Warehouse, Serverless Spark / LDP"
+            },
+            {
+              "label": "AI",
+              "value": "Model Serving endpoints (called as signed-in user)"
+            }
+          ]
+        },
+        {
+          "id": "umf",
+          "label": "UMF — Universal Metadata Format",
+          "detail": "Core 0.10.0 • Released v0.10.17 (Rust / Python / Node / WASM)",
+          "group": "zone-foundation",
+          "role": "own",
+          "provider": "umf",
+          "status": "built",
+          "statusLabel": "Released v0.10.17",
+          "summary": "Authoritative metamodel and lossless schema interchange fabric. Owns core validation, extension registries, operational table lifecycles (`umf.tables`, CONTRACT-081), declarative medallion/quality specs (`umf.transform` CONTRACT-084, `umf.quality` CONTRACT-085), declarative actions, `umf.visual`, and native format adapters.",
+          "parts": [
+            {
+              "label": "Core & Adapters",
+              "detail": "Rust + PyO3/Node/WASM"
+            },
+            {
+              "label": "umf.tables",
+              "detail": "CONTRACT-081 • codegen & access"
+            },
+            {
+              "label": "umf.transform & quality",
+              "detail": "CONTRACT-084 & CONTRACT-085"
+            },
+            {
+              "label": "umf.actions & visual",
+              "detail": "Actions, sagas & 1.5.0 diagrams"
+            }
+          ],
+          "attributes": [
+            {
+              "label": "Release",
+              "value": "v0.10.17 (PyPI, crates.io, npm, GitHub)"
+            },
+            {
+              "label": "Core Version",
+              "value": "0.10.0"
+            },
+            {
+              "label": "Repository",
+              "value": "DocumentDrivenDX/umf"
+            }
+          ],
+          "artifacts": [
+            "umf/README.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-081-table-lifecycle.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-084-transform.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-085-quality.md"
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "id": "e-studio-apps",
+          "from": "studio",
+          "to": "published-apps",
+          "label": "authors UMF apps",
+          "kind": "data",
+          "summary": "Builders create UMF definitions (records, actions, screens, checks) that publish as end-user apps."
+        },
+        {
+          "id": "e-studio-batten",
+          "from": "studio",
+          "to": "batten",
+          "label": "packages for Batten",
+          "kind": "action",
+          "summary": "Studio writes batten.application / batten.bundle/2 specs and reads Batten service inventory."
+        },
+        {
+          "id": "e-apps-batten",
+          "from": "published-apps",
+          "to": "batten",
+          "label": "run on Batten",
+          "kind": "action",
+          "summary": "Published business apps execute inside Batten host runtimes locally or in cloud environments."
+        },
+        {
+          "id": "e-tether-batten",
+          "from": "tether",
+          "to": "batten",
+          "label": "batten.tether tools",
+          "kind": "action",
+          "status": "placeholder",
+          "statusLabel": "Roadmap (batten.tether)",
+          "summary": "Planned Batten module binding declared app operations as approval-gated Tether agent tools."
+        },
+        {
+          "id": "e-tether-arras",
+          "from": "tether",
+          "to": "arras",
+          "label": "ontology via MCP",
+          "kind": "action",
+          "summary": "Agents running in Tether invoke Arras ontology reads and declared actions through its MCP surface."
+        },
+        {
+          "id": "e-analyst-arras",
+          "from": "analyst-tools",
+          "to": "arras",
+          "label": "Graph Browser / GraphQL",
+          "kind": "action",
+          "summary": "Analysts explore ontology graphs, run GraphQL queries, and review action audit logs."
+        },
+        {
+          "id": "e-analyst-transform",
+          "from": "analyst-tools",
+          "to": "umf-transform",
+          "label": "CLI, Excel & bootstrap",
+          "kind": "action",
+          "summary": "Data engineers bootstrap UMF schemas, edit specs in Excel, and compile committed pipelines."
+        },
+        {
+          "id": "e-batten-arras",
+          "from": "batten",
+          "to": "arras",
+          "label": "ontology provider",
+          "kind": "data",
+          "status": "placeholder",
+          "statusLabel": "Roadmap",
+          "summary": "Planned shared ontology backend bridging Batten apps and Arras."
+        },
+        {
+          "id": "e-batten-weft",
+          "from": "batten",
+          "to": "weft",
+          "label": "umf-weft queries",
+          "kind": "action",
+          "summary": "Batten local host compiles typed table queries using Weft."
+        },
+        {
+          "id": "e-batten-truss",
+          "from": "batten",
+          "to": "truss",
+          "label": "graph storage",
+          "kind": "data",
+          "status": "placeholder",
+          "statusLabel": "Roadmap",
+          "summary": "Planned Truss graph storage binding alongside Batten relational tables."
+        },
+        {
+          "id": "e-arras-weft",
+          "from": "arras",
+          "to": "weft",
+          "label": "freshness SQL",
+          "kind": "action",
+          "summary": "Arras compiles every graph read as Weft SQL with explicit freshness metadata."
+        },
+        {
+          "id": "e-arras-truss",
+          "from": "arras",
+          "to": "truss",
+          "label": "authoritative store",
+          "kind": "data",
+          "summary": "CI-tested Truss adapter serving authoritative reads and applying declared UMF actions."
+        },
+        {
+          "id": "e-arras-ashlar",
+          "from": "arras",
+          "to": "ashlar",
+          "label": "replica adapter",
+          "kind": "data",
+          "status": "placeholder",
+          "statusLabel": "Experimental (not CI-tested)",
+          "summary": "Experimental replica adapter over Unity Catalog Delta; live Truss-to-Ashlar feed is not yet built."
+        },
+        {
+          "id": "e-truss-weft",
+          "from": "truss",
+          "to": "weft",
+          "label": "relationship queries",
+          "kind": "action",
+          "summary": "Truss invokes Weft PG18 runtime bridge to compile relationship queries."
+        },
+        {
+          "id": "e-ashlar-truss",
+          "from": "ashlar",
+          "to": "truss",
+          "label": "feed ingest & ACK",
+          "kind": "data",
+          "summary": "Ashlar ingests acknowledged change feeds from Truss in qualified local workflows."
+        },
+        {
+          "id": "e-ashlar-weft",
+          "from": "ashlar",
+          "to": "weft",
+          "label": "publication SQL",
+          "kind": "action",
+          "summary": "Ashlar executes publication-bound Weft queries on Databricks SQL / Delta."
+        },
+        {
+          "id": "e-batten-pg",
+          "from": "batten",
+          "to": "postgres",
+          "label": "pgserver / Lakebase",
+          "kind": "data",
+          "summary": "Batten hosts operational UMF tables on PostgreSQL 18 (`pgserver-pg18` locally or Lakebase)."
+        },
+        {
+          "id": "e-truss-pg",
+          "from": "truss",
+          "to": "postgres",
+          "label": "generic PG18 schema",
+          "kind": "data",
+          "summary": "Truss persists objects, keys, edges, and property journals in one generic PostgreSQL 18.6 schema."
+        },
+        {
+          "id": "e-tether-pg",
+          "from": "tether",
+          "to": "postgres",
+          "label": "durable PG18 sessions",
+          "kind": "data",
+          "summary": "Optional PostgreSQL 18 session history and content store for Tether."
+        },
+        {
+          "id": "e-tether-dbx",
+          "from": "tether",
+          "to": "databricks",
+          "label": "Apps carrier & LLMs",
+          "kind": "action",
+          "summary": "Tether runs as a Databricks App (`novirhiza-tether-databricks`) and calls model serving endpoints."
+        },
+        {
+          "id": "e-ashlar-dbx",
+          "from": "ashlar",
+          "to": "databricks",
+          "label": "UC Delta & GraphFrames",
+          "kind": "data",
+          "summary": "Ashlar materializes property graphs on Unity Catalog managed Delta tables."
+        },
+        {
+          "id": "e-transform-dbx",
+          "from": "umf-transform",
+          "to": "databricks",
+          "label": "Spark / LDP / quality",
+          "kind": "data",
+          "summary": "Emits Databricks LDP pipelines, dbt models, and executes Connect-safe Spark validation & profiling."
+        },
+        {
+          "id": "e-imp-studio-umf",
+          "from": "studio",
+          "to": "umf",
+          "label": "umf.app / ux / connect & table deploy",
+          "presentation": "implicit"
+        },
+        {
+          "id": "e-imp-apps-umf",
+          "from": "published-apps",
+          "to": "umf",
+          "label": "defined purely as UMF 0.10 documents",
+          "presentation": "implicit"
+        },
+        {
+          "id": "e-imp-batten-umf",
+          "from": "batten",
+          "to": "umf",
+          "label": "umf.tables, umf-access, umf-codegen & batten.*",
+          "presentation": "implicit"
+        },
+        {
+          "id": "e-imp-arras-umf",
+          "from": "arras",
+          "to": "umf",
+          "label": "UMF types, relationships & actions (umf-core)",
+          "presentation": "implicit"
+        },
+        {
+          "id": "e-imp-transform-umf",
+          "from": "umf-transform",
+          "to": "umf",
+          "label": "implements CONTRACT-084 (umf.transform) & CONTRACT-085 (umf.quality)",
+          "presentation": "implicit"
+        },
+        {
+          "id": "e-imp-weft-umf",
+          "from": "weft",
+          "to": "umf",
+          "label": "resolves pinned UMF modules into logical plans",
+          "presentation": "implicit"
+        },
+        {
+          "id": "e-imp-truss-umf",
+          "from": "truss",
+          "to": "umf",
+          "label": "catalog rows & keys derived from UMF documents",
+          "presentation": "implicit"
+        },
+        {
+          "id": "e-imp-ashlar-umf",
+          "from": "ashlar",
+          "to": "umf",
+          "label": "schema validation & 8 runtime Delta table DDLs",
+          "presentation": "implicit"
+        }
+      ],
+      "flows": [
+        {
+          "id": "flow-studio-batten",
+          "title": "Build & Run a Business App",
+          "summary": "How a builder authors an app in UX Builder Studio and end users run it on Batten.",
+          "goal": "Zero per-app generated code; portable across local PostgreSQL 18 and Databricks Apps.",
+          "invariant": "Every app is a validated UMF definition whose host needs are declared in batten.application.",
+          "steps": [
+            {
+              "id": "s1",
+              "title": "Author app in Studio",
+              "caption": "Builder talks to the App Expert (OUI); Studio validates edits via UMF and previews with ux-builder widgets.",
+              "focus": [
+                "studio",
+                "umf"
+              ]
+            },
+            {
+              "id": "s2",
+              "title": "Package for Batten",
+              "caption": "Studio emits batten.application / batten.bundle/2 pinning the exact UMF bytes and declared service needs.",
+              "focus": [
+                "studio",
+                "e-studio-batten",
+                "batten",
+                "e-studio-apps",
+                "published-apps"
+              ]
+            },
+            {
+              "id": "s3",
+              "title": "End users run app on Batten",
+              "caption": "Batten hosts the published app, compiles table queries with Weft, and persists rows on PostgreSQL 18 / Lakebase.",
+              "focus": [
+                "published-apps",
+                "e-apps-batten",
+                "batten",
+                "e-batten-weft",
+                "weft",
+                "e-batten-pg",
+                "postgres"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "flow-tether-harness",
+          "title": "Tether Agent Harness Session",
+          "summary": "How operators and autonomous agents execute policy-gated tools with durable replayable state.",
+          "goal": "Safe, auditable, resumable agent execution across Web UI, TUI, and Databricks Apps.",
+          "steps": [
+            {
+              "id": "t1",
+              "title": "Open session in Tether",
+              "caption": "Operator or agent connects via Web UI, TUI, or HTTP API; Tether calls Databricks Model Serving and logs turns durably.",
+              "focus": [
+                "tether",
+                "e-tether-dbx",
+                "databricks",
+                "e-tether-pg",
+                "postgres"
+              ]
+            },
+            {
+              "id": "t2",
+              "title": "Invoke ontology & app tools",
+              "caption": "Tether enforces tool policy & approval gates before calling Arras MCP tools (and planned batten.tether operations).",
+              "focus": [
+                "tether",
+                "e-tether-arras",
+                "arras",
+                "e-tether-batten",
+                "batten"
+              ]
+            },
+            {
+              "id": "t3",
+              "title": "Read/mutate authoritative graph",
+              "caption": "Arras compiles Weft SQL and applies actions against Truss on PostgreSQL 18.6 with full property history.",
+              "focus": [
+                "arras",
+                "e-arras-weft",
+                "weft",
+                "e-arras-truss",
+                "truss",
+                "e-truss-pg",
+                "postgres"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "flow-medallion",
+          "title": "Medallion Pipeline & Quality",
+          "summary": "How data engineers bootstrap, compile, and run committed batch transforms with Connect-safe quality.",
+          "goal": "Zero drift between UMF 0.10 specs and runtime artifacts; parity across DuckDB and Databricks Serverless.",
+          "steps": [
+            {
+              "id": "m1",
+              "title": "Bootstrap & review specs",
+              "caption": "Engineers reflect live tables or review rules in Excel, producing canonical UMF 0.10 + umf.transform / umf.quality.",
+              "focus": [
+                "analyst-tools",
+                "e-analyst-transform",
+                "umf-transform",
+                "umf"
+              ]
+            },
+            {
+              "id": "m2",
+              "title": "Compile committed artifacts",
+              "caption": "umf-transform emits deterministic direct SQL, dbt, Databricks LDP, native + GX suites, and SHA-256 manifest.json.",
+              "focus": [
+                "umf-transform"
+              ]
+            },
+            {
+              "id": "m3",
+              "title": "Execute on DuckDB & Databricks",
+              "caption": "The isolated backbone verifies digests and executes staged raw/ingested/curated validation on DuckDB or Spark Connect.",
+              "focus": [
+                "umf-transform",
+                "e-transform-dbx",
+                "databricks"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "flow-ontology-graph",
+          "title": "Ontology Read & Delta Projection",
+          "summary": "How Arras serves freshness-stating reads over Truss (OLTP graph) and Ashlar (Delta graph).",
+          "steps": [
+            {
+              "id": "o1",
+              "title": "Query via Graph Browser or GraphQL",
+              "caption": "Analysts open Arras Graph Browser or GraphQL console; every read states backend position and freshness.",
+              "focus": [
+                "analyst-tools",
+                "e-analyst-arras",
+                "arras"
+              ]
+            },
+            {
+              "id": "o2",
+              "title": "Compile via Weft & query Truss",
+              "caption": "Weft lowers UMF queries to PostgreSQL 18.6 SQL against Truss generic catalog tables.",
+              "focus": [
+                "arras",
+                "e-arras-weft",
+                "weft",
+                "e-arras-truss",
+                "truss",
+                "e-truss-pg",
+                "postgres"
+              ]
+            },
+            {
+              "id": "o3",
+              "title": "Replicate & project on Delta",
+              "caption": "Ashlar ingests Truss feeds (with outbox ACK), runs publication-bound Weft queries, and exports GraphFrames on Unity Catalog.",
+              "focus": [
+                "ashlar",
+                "e-ashlar-truss",
+                "truss",
+                "e-ashlar-weft",
+                "weft",
+                "e-ashlar-dbx",
+                "databricks",
+                "e-arras-ashlar"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "modules": []
+}
