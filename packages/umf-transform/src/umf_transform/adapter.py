@@ -226,19 +226,41 @@ def _parse_columns(
     return tuple(parsed)
 
 
-def _parse_joins(ext: Mapping[str, Any]) -> tuple[JoinSpec, ...]:
+def _parse_joins(
+    ext: Mapping[str, Any],
+    *,
+    document_id: str,
+    table_name: str,
+) -> tuple[JoinSpec, ...]:
     out: list[JoinSpec] = []
     for item in ext.get("joins") or []:
         if not isinstance(item, Mapping) or not item.get("table"):
             continue
-        out.append(
-            JoinSpec(
-                table=str(item["table"]),
-                alias=str(item["alias"]) if item.get("alias") else None,
-                join_type=str(item.get("joinType") or "LEFT").upper(),
-                on=str(item.get("on") or ""),
+        join_table = str(item["table"])
+        alias = str(item["alias"]) if item.get("alias") else None
+        join_type = str(item.get("joinType") or "LEFT").upper()
+        raw_on = item.get("on")
+        on = raw_on.strip() if isinstance(raw_on, str) else ""
+        if not on and join_type != "CROSS":
+            where = (
+                f"join to {join_table!r} (alias {alias!r}) in model {table_name!r} "
+                f"of document {document_id!r}"
             )
-        )
+            if True in item:
+                # YAML 1.1 (PyYAML) reads a bare ``on:`` key as boolean ``true``.
+                msg = (
+                    f"{where} has a boolean key True instead of 'on': quote the key "
+                    f'as "on" so YAML does not read it as a boolean'
+                )
+            elif raw_on is not None and not isinstance(raw_on, str):
+                msg = f"{where} has a non-string 'on' condition ({type(raw_on).__name__})"
+            else:
+                msg = (
+                    f"{where} has no 'on' condition; every {join_type} join needs one "
+                    "(only joinType CROSS may omit it)"
+                )
+            raise ValueError(msg)
+        out.append(JoinSpec(table=join_table, alias=alias, join_type=join_type, on=on))
     return tuple(out)
 
 
@@ -301,7 +323,8 @@ def parse_transform_document(
     table_name = str(output.get("tableName") or ext.get("tableName") or record_name.lower())
     role = _resolve_role(ext.get("stage") or ext.get("role") or ext.get("layer"))
     node_id = _default_node_id(table_name, role, ext.get("nodeId"))
-    joins = _parse_joins(ext)
+    document_id = str(doc.get("id") or module["id"])
+    joins = _parse_joins(ext, document_id=document_id, table_name=table_name)
     base_table = str(ext["baseTable"]) if ext.get("baseTable") else None
     deps = _collect_dependencies(ext, base_table, joins)
 
@@ -309,7 +332,7 @@ def parse_transform_document(
         table_name=table_name,
         node_id=node_id,
         role=role,
-        document_id=str(doc.get("id") or module["id"]),
+        document_id=document_id,
         module_id=str(module["id"]),
         record_name=record_name,
         primary_key=_extract_primary_key(record, module),
