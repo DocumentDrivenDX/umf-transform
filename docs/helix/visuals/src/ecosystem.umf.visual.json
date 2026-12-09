@@ -82,11 +82,11 @@
         },
         {
           "id": "zone-engines",
-          "label": "Query Compiler & Graph Storage Engines",
-          "detail": "UMF-powered SQL lowering and transactional / analytical property graphs",
+          "label": "Operational Table Access, Query Compiler & Graph Engines",
+          "detail": "Typed UMF table access, UMF-powered SQL lowering, and transactional / analytical property graphs",
           "role": "zone",
           "tier": 3,
-          "summary": "Weft lowers Weft SQL to Truss (PostgreSQL 18.6) and Ashlar (Databricks Unity Catalog Delta) without duplicating metamodel semantics."
+          "summary": "umf-access executes typed operational tables over PostgreSQL 18; Weft lowers Weft SQL to Truss (PostgreSQL 18.6) and Ashlar (Databricks Unity Catalog Delta)."
         },
         {
           "id": "zone-planes",
@@ -300,7 +300,7 @@
           "status": "built",
           "statusLabel": "Alpha v0.1.0a3",
           "beside": [
-            "arras"
+            "lintel"
           ],
           "summary": "Python application SDK and host runtime that runs Studio-built apps with identity, audit trails, bounded concurrency, local object storage, and an ASGI operation registry over UMF/Weft/PostgreSQL 18. Owns batten.application, batten.host, batten.environment, and the platform service inventory.",
           "attributes": [
@@ -336,6 +336,51 @@
           ]
         },
         {
+          "id": "lintel",
+          "label": "Lintel",
+          "detail": "Dynamic GraphQL/Relay & OpenAPI from UMF",
+          "group": "zone-services",
+          "role": "own",
+          "status": "built",
+          "statusLabel": "Alpha (lintel-api)",
+          "beside": [
+            "batten",
+            "arras"
+          ],
+          "summary": "Compiles a UMF 0.10 document plus an exposure file into a digest-pinned GraphQL/Relay and OpenAPI 3.1 API (`api.json`, enforced via `x-lintel-api`), served via FastAPI (`ExecutionPort`) with generated typed TypeScript Relay clients for Batten.",
+          "attributes": [
+            {
+              "label": "CLI Interface",
+              "value": "lintel {example, prepare, serve} (POST /graphql with x-lintel-api digest)"
+            },
+            {
+              "label": "Python Runtime API",
+              "value": "lintel.graphql.create_router, lintel.projection.load_prepared_api, lintel.ports.ExecutionPort, lintel.build.http_projection.project_http"
+            },
+            {
+              "label": "Client Generation",
+              "value": "Typed TypeScript Relay clients (CONTRACT-004) & OpenAPI 3.1 HTTP routes (v5)"
+            },
+            {
+              "label": "Stack Boundary",
+              "value": "Build extra imports only umf-core; runtime imports no UMF package; v2–v5 builders use umf_access_generated_executor"
+            },
+            {
+              "label": "Repository",
+              "value": "DocumentDrivenDX/lintel (PyPI: lintel-api[build,serve])"
+            }
+          ],
+          "artifacts": [
+            "lintel/README.md",
+            "lintel/docs/helix/02-design/contracts/CONTRACT-001-exposure-and-projection.md",
+            "lintel/docs/helix/02-design/contracts/CONTRACT-002-neutral-execution-port.md",
+            "lintel/docs/helix/02-design/contracts/CONTRACT-003-graphql-relay-profile.md",
+            "lintel/docs/helix/02-design/contracts/CONTRACT-004-typescript-relay-clients.md",
+            "lintel/docs/helix/02-design/contracts/CONTRACT-005-hosting-and-resource-bounds.md",
+            "lintel/docs/helix/02-design/contracts/CONTRACT-006-prepared-api-build-runtime.md"
+          ]
+        },
+        {
           "id": "arras",
           "label": "Arras",
           "detail": "Ontology API, GraphQL, Browser & MCP",
@@ -344,7 +389,7 @@
           "status": "built",
           "statusLabel": "Beta (0.x)",
           "beside": [
-            "batten",
+            "lintel",
             "umf-transform"
           ],
           "summary": "Embeddable Python ontology interface over UMF types and actions. Serves a read-only GraphQL console, an operator action & audit surface, a React Graph Browser, and an MCP stdio server for agents. Every read compiles Weft SQL and states its exact backend position and freshness (`latest` vs `bulk`).",
@@ -444,6 +489,43 @@
           ]
         },
         {
+          "id": "umf-access",
+          "label": "umf-access & codegen",
+          "detail": "Typed operational table runtime (umf.tables)",
+          "group": "zone-engines",
+          "role": "store",
+          "provider": "umf",
+          "status": "built",
+          "statusLabel": "Released v0.10.17 (PyPI)",
+          "beside": [
+            "weft"
+          ],
+          "summary": "Typed Python operational table access runtime (`umf-access`, `umf_access_generated_executor`) and pack compiler (`umf-codegen`) shipped from DocumentDrivenDX/umf. Implements CONTRACT-079 & CONTRACT-081 (`umf.tables`) over PostgreSQL 18 for Batten, Lintel v2–v5, and Truss typed SDK.",
+          "attributes": [
+            {
+              "label": "Typed Query DSL",
+              "value": "umf_access: Query, RecordRef, FieldRef, Predicate, Join, Page, Continuation, Related, Param, capture"
+            },
+            {
+              "label": "Codegen & Executor",
+              "value": "umf_codegen.generate_pack_tools (DDL/ORM/CRUD) & umf_access_generated_executor"
+            },
+            {
+              "label": "Governing Contracts",
+              "value": "CONTRACT-079 (unified Python access), CONTRACT-081 (umf.tables operational lifecycle)"
+            },
+            {
+              "label": "Distribution",
+              "value": "PyPI: umf-access==0.10.17, umf-codegen==0.10.17 (from DocumentDrivenDX/umf)"
+            }
+          ],
+          "artifacts": [
+            "umf/python/README.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-079-unified-python-access.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-081-table-lifecycle.md"
+          ]
+        },
+        {
           "id": "weft",
           "label": "Weft",
           "detail": "UMF SQL dialect & Rust compiler",
@@ -453,8 +535,8 @@
           "status": "built",
           "statusLabel": "Rust 0.1/0.2 Compiler",
           "beside": [
-            "truss",
-            "ashlar"
+            "umf-access",
+            "truss"
           ],
           "summary": "Universal UMF-powered SQL compiler built in Rust with native Python (`umf-weft`) and browser WASM bindings. Resolves Weft SQL against pinned UMF modules into typed logical plans and lowers to Truss/PostgreSQL and Ashlar/Databricks SQL with explicit refusals for unsupported semantics.",
           "attributes": [
@@ -497,7 +579,8 @@
           "status": "built",
           "statusLabel": "Experimental (umf-truss)",
           "beside": [
-            "weft"
+            "weft",
+            "ashlar"
           ],
           "summary": "Embeddable, property-oriented graph store on PostgreSQL 18.6. Adding UMF types, keys, or edges inserts catalog rows into one generic `truss` schema (never per-type tables or DDL), keeps per-property history in a transactional journal, and exposes an acknowledged change feed.",
           "attributes": [
@@ -541,7 +624,7 @@
           "status": "built",
           "statusLabel": "Dev Toolkit",
           "beside": [
-            "weft"
+            "truss"
           ],
           "summary": "Domain-independent property graphs on Unity Catalog managed Delta tables. Supports qualified local Truss-to-Delta ingest with PostgreSQL outbox ACK, publication-bound Weft queries, and immutable GraphFrames / PuppyGraph projections.",
           "attributes": [
@@ -735,6 +818,20 @@
           ]
         },
         {
+          "id": "e-apps-lintel",
+          "from": "published-apps",
+          "to": "lintel",
+          "label": "Relay / OpenAPI clients",
+          "kind": "action",
+          "status": "placeholder",
+          "statusLabel": "Alpha (CONTRACT-004)",
+          "summary": "Generated typed TypeScript Relay and OpenAPI 3.1 clients connect Batten app frontends to Lintel GraphQL/HTTP routes.",
+          "artifacts": [
+            "lintel/docs/helix/02-design/contracts/CONTRACT-003-graphql-relay-profile.md",
+            "lintel/docs/helix/02-design/contracts/CONTRACT-004-typescript-relay-clients.md"
+          ]
+        },
+        {
           "id": "e-tether-batten",
           "from": "tether",
           "to": "batten",
@@ -780,6 +877,45 @@
           "summary": "Data engineers bootstrap UMF schemas, edit specs in Excel workbooks, and compile committed pipelines.",
           "artifacts": [
             "umf-transform/README.md"
+          ]
+        },
+        {
+          "id": "e-batten-lintel",
+          "from": "batten",
+          "to": "lintel",
+          "label": "GraphQL / ExecutionPort",
+          "kind": "action",
+          "status": "placeholder",
+          "statusLabel": "Roadmap (Batten integration)",
+          "summary": "Planned Batten ASGI mount exposing a read-only Lintel GraphQL/Relay API over UmfTableProvider.",
+          "artifacts": [
+            "batten/ROADMAP.md",
+            "lintel/docs/helix/02-design/contracts/CONTRACT-002-neutral-execution-port.md"
+          ]
+        },
+        {
+          "id": "e-batten-access",
+          "from": "batten",
+          "to": "umf-access",
+          "label": "UmfTableProvider",
+          "kind": "data",
+          "summary": "Batten local host compiles table models with umf-codegen and executes typed operational table access via umf-access.",
+          "artifacts": [
+            "batten/docs/helix/02-design/contracts/CONTRACT-012-local-operation-host.md",
+            "umf/docs/helix/02-design/contracts/CONTRACT-079-unified-python-access.md"
+          ]
+        },
+        {
+          "id": "e-lintel-access",
+          "from": "lintel",
+          "to": "umf-access",
+          "label": "v2–v5 executor",
+          "kind": "data",
+          "status": "placeholder",
+          "statusLabel": "v2–v5 optional builder",
+          "summary": "Prepared API v2–v5 builders use umf_access_generated_executor (paired with Batten PG18); standalone v1 serve uses MemoryPort.",
+          "artifacts": [
+            "lintel/docs/helix/02-design/contracts/CONTRACT-006-prepared-api-build-runtime.md"
           ]
         },
         {
@@ -894,12 +1030,36 @@
           ]
         },
         {
+          "id": "e-access-pg",
+          "from": "umf-access",
+          "to": "postgres",
+          "label": "PG18 operational tables",
+          "kind": "data",
+          "summary": "umf-access executes typed operational table queries, DDL, and RLS-governed writes on PostgreSQL 18 (pgserver-pg18 / Lakebase).",
+          "artifacts": [
+            "umf/docs/helix/02-design/contracts/CONTRACT-081-table-lifecycle.md"
+          ]
+        },
+        {
+          "id": "e-truss-access",
+          "from": "truss",
+          "to": "umf-access",
+          "label": "typed-sdk (exp.)",
+          "kind": "data",
+          "status": "placeholder",
+          "statusLabel": "Experimental extra",
+          "summary": "Optional experimental truss.access typed SDK extra built on umf-access.",
+          "artifacts": [
+            "truss/packages/python/README.md"
+          ]
+        },
+        {
           "id": "e-batten-pg",
           "from": "batten",
           "to": "postgres",
           "label": "pgserver / Lakebase",
           "kind": "data",
-          "summary": "Batten hosts operational UMF tables on PostgreSQL 18 (`pgserver-pg18` locally or Lakebase).",
+          "summary": "Batten manages local PostgreSQL 18 clusters (`pgserver-pg18`) or Lakebase connections for hosted apps.",
           "artifacts": [
             "batten/docs/helix/02-design/contracts/CONTRACT-012-local-operation-host.md"
           ]
@@ -978,7 +1138,21 @@
           "id": "e-imp-batten-umf",
           "from": "batten",
           "to": "umf",
-          "label": "umf.tables (CONTRACT-081), umf-access, umf-codegen & batten.*",
+          "label": "defines batten.* vocabularies & consumes umf.tables",
+          "presentation": "implicit"
+        },
+        {
+          "id": "e-imp-lintel-umf",
+          "from": "lintel",
+          "to": "umf",
+          "label": "validates & prepares UMF 0.10 APIs via umf-core (build extra)",
+          "presentation": "implicit"
+        },
+        {
+          "id": "e-imp-access-umf",
+          "from": "umf-access",
+          "to": "umf",
+          "label": "shipped from umf; implements CONTRACT-079 & CONTRACT-081 (umf.tables)",
           "presentation": "implicit"
         },
         {
@@ -1049,15 +1223,58 @@
             {
               "id": "s3",
               "title": "End users run app on Batten",
-              "caption": "Batten hosts the published app, compiles table queries with Weft, and persists rows on PostgreSQL 18 / Lakebase.",
+              "caption": "Batten hosts the published app, uses umf-access + Weft over PostgreSQL 18 / Lakebase, and can expose Relay/OpenAPI routes via Lintel.",
               "focus": [
                 "published-apps",
                 "e-apps-batten",
                 "batten",
+                "e-batten-access",
+                "umf-access",
+                "e-access-pg",
                 "e-batten-weft",
                 "weft",
-                "e-batten-pg",
                 "postgres"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "flow-lintel-api",
+          "title": "Dynamic GraphQL / Relay API via Lintel",
+          "summary": "How Lintel prepares a digest-pinned GraphQL/Relay and OpenAPI 3.1 API from UMF and serves it over Batten / umf-access.",
+          "goal": "Zero runtime UMF dependency; tamper-checked pinned api.json served with typed TypeScript Relay clients.",
+          "steps": [
+            {
+              "id": "l1",
+              "title": "Prepare pinned api.json from UMF",
+              "caption": "lintel prepare validates the UMF 0.10 document + exposure file via umf-core and emits a digest-pinned api.json artifact.",
+              "focus": [
+                "lintel",
+                "umf"
+              ]
+            },
+            {
+              "id": "l2",
+              "title": "Mount ExecutionPort over Batten & umf-access",
+              "caption": "Batten mounts Lintel FastAPI routes backed by UmfTableProvider and umf-access generated executor on PostgreSQL 18.",
+              "focus": [
+                "batten",
+                "e-batten-lintel",
+                "lintel",
+                "e-lintel-access",
+                "umf-access",
+                "e-access-pg",
+                "postgres"
+              ]
+            },
+            {
+              "id": "l3",
+              "title": "Consume via typed Relay / OpenAPI clients",
+              "caption": "Published app frontends query POST /graphql (with x-lintel-api digest) or OpenAPI 3.1 routes via generated TypeScript clients.",
+              "focus": [
+                "published-apps",
+                "e-apps-lintel",
+                "lintel"
               ]
             }
           ]
