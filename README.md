@@ -61,7 +61,7 @@ assert result.passed
 
 ![Platform Architecture](docs/helix/visuals/ecosystem.svg)
 
-*Rendered with `@documentdrivendx/umf-visual` `0.9.0` from [`docs/helix/visuals/src/ecosystem.umf.visual.json`](docs/helix/visuals/src/ecosystem.umf.visual.json) · [Interactive HTML explorer](docs/helix/visuals/architecture.html)*
+*Rendered with `@documentdrivendx/umf-visual` `0.9.0` from [`docs/helix/visuals/src/ecosystem.umf.visual.json`](docs/helix/visuals/src/ecosystem.umf.visual.json) · [Live interactive explorer](https://documentdrivendx.github.io/architecture.html) ([full-screen](https://documentdrivendx.github.io/architecture/explorer.html))*
 
 | Repository / Package | Responsibility | Relationship to `umf-transform` |
 |---|---|---|
