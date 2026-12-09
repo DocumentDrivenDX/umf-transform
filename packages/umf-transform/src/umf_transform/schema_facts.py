@@ -16,6 +16,7 @@ from umf_quality.canonical import (
     extract_module,
     extract_record_and_fields,
     is_field_nullable,
+    resolve_key_columns,
 )
 
 _SET_MEMBERSHIP_TYPE = "expect_column_values_to_be_in_set"
@@ -232,27 +233,41 @@ def unique_key_tests(
     here, as they yield no column-level uniqueness expectation there.
     """
     module = extract_module(document, module_id=module_id)
-    record, _ = extract_record_and_fields(module)
+    record, fields = extract_record_and_fields(module)
     if not isinstance(record, Mapping):
         return []
-    by_id = {
-        str(e["id"]): e
-        for e in module.get("elements") or []
-        if isinstance(e, Mapping) and e.get("id")
-    }
+    fields_by_id = {str(f["id"]): f for f in fields if f.get("id")}
     columns: set[str] = set()
     for key in record.get("keys") or []:
         if not isinstance(key, Mapping):
             continue
-        key_cols = [
-            str(elem.get("name") or elem["id"])
-            for ref in key.get("fields") or []
-            if isinstance(ref, Mapping)
-            and (elem := by_id.get(str(ref.get("element", "")))) is not None
-        ]
-        if len(key_cols) == 1:
+        key_cols, complete = resolve_key_columns(key, fields_by_id, module.get("id"))
+        if complete and len(key_cols) == 1:
             columns.add(key_cols[0])
     return [ColumnTest.unique(c) for c in sorted(columns)]
+
+
+def primary_key_columns(
+    document: Mapping[str, Any],
+    *,
+    module_id: str | None = None,
+) -> frozenset[str]:
+    """Columns of the record's ``primary`` keys, which must never be NULL.
+
+    Mirrors the ``expect_column_values_to_not_be_null`` baseline that
+    ``umf_quality`` synthesizes for primary-key columns, independent of the
+    field's declared nullability.
+    """
+    module = extract_module(document, module_id=module_id)
+    record, fields = extract_record_and_fields(module)
+    if not isinstance(record, Mapping):
+        return frozenset()
+    fields_by_id = {str(f["id"]): f for f in fields if f.get("id")}
+    columns: set[str] = set()
+    for key in record.get("keys") or []:
+        if isinstance(key, Mapping) and key.get("primary"):
+            columns.update(resolve_key_columns(key, fields_by_id, module.get("id"))[0])
+    return frozenset(columns)
 
 
 def column_tests(
@@ -277,6 +292,7 @@ __all__ = [
     "accepted_values_tests",
     "column_contracts",
     "column_tests",
+    "primary_key_columns",
     "relationship_tests",
     "unique_key_tests",
 ]

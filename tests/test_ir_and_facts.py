@@ -13,6 +13,7 @@ from umf_transform.schema_facts import (
     accepted_values_tests,
     column_contracts,
     column_tests,
+    primary_key_columns,
     relationship_tests,
     unique_key_tests,
 )
@@ -220,6 +221,72 @@ def test_unique_key_tests_skip_composite_primary_key() -> None:
         {"id": "pk_order_line", "primary": True, "fields": ["order_id", "line_number"]},
     ])
     assert unique_key_tests(doc) == []
+
+
+def test_partially_resolved_composite_key_yields_no_unique_test() -> None:
+    doc = _keyed_line_items_doc([
+        {"id": "uq_order_line", "fields": ["order_id", "line_number"]},
+    ])
+    keys = doc["modules"][0]["elements"][-1]["keys"]  # type: ignore[index]
+    keys[0]["fields"][0] = {"module": "orders", "element": "order_id"}  # other module
+    assert unique_key_tests(doc) == []
+    keys[0]["fields"][0] = {"module": "line_items", "element": "no_such_field"}  # dangling
+    assert unique_key_tests(doc) == []
+
+
+def test_key_ref_to_other_module_is_not_resolved_locally() -> None:
+    doc = _keyed_line_items_doc([{"id": "uq_sku", "fields": ["sku"]}])
+    keys = doc["modules"][0]["elements"][-1]["keys"]  # type: ignore[index]
+    keys[0]["fields"] = [{"module": "shipments", "element": "sku"}]
+    assert unique_key_tests(doc) == []
+
+
+def test_key_ref_outside_record_members_is_ignored() -> None:
+    doc = _keyed_line_items_doc([{"id": "uq_sku", "fields": ["sku"]}])
+    record = doc["modules"][0]["elements"][-1]  # type: ignore[index]
+    record["members"] = [m for m in record["members"] if m["element"] != "sku"]
+    assert unique_key_tests(doc) == []
+
+
+def test_unique_key_tests_use_physical_name_when_id_differs() -> None:
+    doc = _keyed_line_items_doc([{"id": "uq_sku", "fields": ["fld_sku"]}])
+    for elem in doc["modules"][0]["elements"]:  # type: ignore[index]
+        if elem["id"] == "sku":
+            elem["id"] = "fld_sku"
+    record = doc["modules"][0]["elements"][-1]  # type: ignore[index]
+    record["members"] = [
+        {"module": "line_items", "element": "fld_sku" if m["element"] == "sku" else m["element"]}
+        for m in record["members"]
+    ]
+    assert [t.column for t in unique_key_tests(doc)] == ["sku"]
+
+
+def test_column_tests_forward_module_id() -> None:
+    doc = _keyed_line_items_doc([{"id": "uq_sku", "fields": ["sku"]}])
+    second = {"id": "other", "namespace": "commerce.other", "elements": []}
+    doc["modules"].append(second)  # type: ignore[attr-defined]
+    assert column_tests(doc, lambda _: None, module_id="line_items")
+    assert column_tests(doc, lambda _: None, module_id="other") == []
+
+
+def test_primary_key_columns_cover_only_primary_keys() -> None:
+    doc = _keyed_line_items_doc([
+        {"id": "pk_order_line", "primary": True, "fields": ["order_id", "line_number"]},
+        {"id": "uq_sku", "fields": ["sku"]},
+    ])
+    assert primary_key_columns(doc) == frozenset({"order_id", "line_number"})
+
+
+def test_quality_baseline_skips_unique_for_partially_resolved_composite_key() -> None:
+    from umf_quality.canonical import extract_baseline_expectations
+
+    doc = _keyed_line_items_doc([
+        {"id": "pk_order_line", "primary": True, "fields": ["order_id", "line_number"]},
+    ])
+    keys = doc["modules"][0]["elements"][-1]["keys"]  # type: ignore[index]
+    keys[0]["fields"][0] = {"module": "orders", "element": "order_id"}
+    kinds = [e.expectation_type for e in extract_baseline_expectations(doc)]
+    assert "expect_column_values_to_be_unique" not in kinds
 
 
 def test_core_modules_never_import_emitters_or_dbt() -> None:
