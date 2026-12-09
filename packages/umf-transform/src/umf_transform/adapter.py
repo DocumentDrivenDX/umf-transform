@@ -43,6 +43,9 @@ class ColumnTransform:
     nullable: bool = True
 
 
+_JOIN_TYPES = frozenset({"INNER", "LEFT", "RIGHT", "FULL", "CROSS"})
+
+
 @dataclass(frozen=True)
 class JoinSpec:
     """Upstream relation join clause for curated/gold models."""
@@ -51,6 +54,17 @@ class JoinSpec:
     alias: str | None = None
     join_type: str = "LEFT"
     on: str = ""
+
+    def __post_init__(self) -> None:
+        if self.join_type not in _JOIN_TYPES:
+            msg = f"unsupported join_type {self.join_type!r} for join to {self.table!r}"
+            raise ValueError(msg)
+        if self.join_type == "CROSS" and self.on:
+            msg = f"CROSS join to {self.table!r} must not have an 'on' condition"
+            raise ValueError(msg)
+        if self.join_type != "CROSS" and not self.on.strip():
+            msg = f"{self.join_type} join to {self.table!r} requires an 'on' condition"
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True)
@@ -232,36 +246,75 @@ def _parse_joins(
     document_id: str,
     table_name: str,
 ) -> tuple[JoinSpec, ...]:
-    out: list[JoinSpec] = []
-    for item in ext.get("joins") or []:
-        if not isinstance(item, Mapping) or not item.get("table"):
-            continue
-        join_table = str(item["table"])
-        alias = str(item["alias"]) if item.get("alias") else None
-        join_type = str(item.get("joinType") or "LEFT").upper()
-        raw_on = item.get("on")
-        on = raw_on.strip() if isinstance(raw_on, str) else ""
-        if not on and join_type != "CROSS":
-            where = (
-                f"join to {join_table!r} (alias {alias!r}) in model {table_name!r} "
-                f"of document {document_id!r}"
-            )
-            if True in item:
-                # YAML 1.1 (PyYAML) reads a bare ``on:`` key as boolean ``true``.
-                msg = (
-                    f"{where} has a boolean key True instead of 'on': quote the key "
-                    f'as "on" so YAML does not read it as a boolean'
-                )
-            elif raw_on is not None and not isinstance(raw_on, str):
-                msg = f"{where} has a non-string 'on' condition ({type(raw_on).__name__})"
-            else:
-                msg = (
-                    f"{where} has no 'on' condition; every {join_type} join needs one "
-                    "(only joinType CROSS may omit it)"
-                )
-            raise ValueError(msg)
-        out.append(JoinSpec(table=join_table, alias=alias, join_type=join_type, on=on))
-    return tuple(out)
+    raw_joins = ext.get("joins")
+    if raw_joins is None:
+        return ()
+    model = f"model {table_name!r} of document {document_id!r}"
+    if not isinstance(raw_joins, list | tuple):
+        msg = f"'joins' in {model} must be a list, got {type(raw_joins).__name__}"
+        raise ValueError(msg)
+    return tuple(_parse_join(item, index, model) for index, item in enumerate(raw_joins))
+
+
+def _parse_join_target(item: Any, index: int, model: str) -> tuple[str, str | None]:
+    if not isinstance(item, Mapping):
+        msg = f"join #{index} in {model} must be a mapping, got {type(item).__name__}"
+        raise ValueError(msg)
+    raw_table = item.get("table")
+    if not isinstance(raw_table, str) or not raw_table.strip():
+        msg = f"join #{index} in {model} needs a non-empty string 'table'"
+        raise ValueError(msg)
+    table = raw_table.strip()
+    raw_alias = item.get("alias")
+    if raw_alias is None:
+        return table, None
+    if not isinstance(raw_alias, str) or not raw_alias.strip():
+        msg = (
+            f"join to {table!r} in {model} has an invalid 'alias' {raw_alias!r}: "
+            "expected a non-empty string (quote YAML booleans such as off/on/yes/no)"
+        )
+        raise ValueError(msg)
+    return table, raw_alias.strip()
+
+
+def _parse_join_condition(item: Mapping[Any, Any], where: str) -> str:
+    # YAML 1.1 (PyYAML) reads a bare ``on:`` key as boolean ``true``. Check with
+    # ``is True`` so an integer key ``1`` is not mistaken for it.
+    if any(k is True for k in item):
+        msg = (
+            f"{where} has a boolean key True instead of 'on': quote the key "
+            f'as "on" so YAML does not read it as a boolean'
+        )
+        raise ValueError(msg)
+    raw_on = item.get("on")
+    if raw_on is not None and not isinstance(raw_on, str):
+        msg = f"{where} has a non-string 'on' condition ({type(raw_on).__name__})"
+        raise ValueError(msg)
+    return raw_on.strip() if raw_on is not None else ""
+
+
+def _parse_join(item: Any, index: int, model: str) -> JoinSpec:
+    table, alias = _parse_join_target(item, index, model)
+    where = f"join to {table!r} (alias {alias!r}) in {model}"
+    raw_type = item.get("joinType", "LEFT")
+    if not isinstance(raw_type, str) or raw_type.strip().upper() not in _JOIN_TYPES:
+        msg = (
+            f"{where} has unsupported joinType {raw_type!r}; "
+            f"expected one of {', '.join(sorted(_JOIN_TYPES))}"
+        )
+        raise ValueError(msg)
+    join_type = raw_type.strip().upper()
+    on = _parse_join_condition(item, where)
+    if join_type == "CROSS" and on:
+        msg = f"{where} is a CROSS join and must not have an 'on' condition"
+        raise ValueError(msg)
+    if join_type != "CROSS" and not on:
+        msg = (
+            f"{where} has no 'on' condition; every {join_type} join needs one "
+            "(only joinType CROSS may omit it)"
+        )
+        raise ValueError(msg)
+    return JoinSpec(table=table, alias=alias, join_type=join_type, on=on)
 
 
 def _parse_survivorship(ext: Mapping[str, Any]) -> SurvivorshipSpec | None:
