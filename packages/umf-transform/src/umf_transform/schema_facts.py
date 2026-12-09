@@ -58,6 +58,11 @@ class ColumnTest:
         )
 
     @classmethod
+    def unique(cls, column: str) -> ColumnTest:
+        """Create a uniqueness test for a single-column record key."""
+        return cls(column=column, kind="unique")
+
+    @classmethod
     def accepted_values(cls, column: str, *, values: list[Any]) -> ColumnTest:
         """Create a set-membership test preserving native scalar types."""
         return cls(
@@ -215,16 +220,53 @@ def accepted_values_tests(
     return [by_column[c] for c in sorted(by_column)]
 
 
+def unique_key_tests(
+    document: Mapping[str, Any],
+    *,
+    module_id: str | None = None,
+) -> list[ColumnTest]:
+    """Derive ``unique`` tests for single-column record keys (primary or not).
+
+    Mirrors the ``expect_column_values_to_be_unique`` baseline that
+    ``umf_quality`` synthesizes from record keys. Composite keys yield no test
+    here, as they yield no column-level uniqueness expectation there.
+    """
+    module = extract_module(document, module_id=module_id)
+    record, _ = extract_record_and_fields(module)
+    if not isinstance(record, Mapping):
+        return []
+    by_id = {
+        str(e["id"]): e
+        for e in module.get("elements") or []
+        if isinstance(e, Mapping) and e.get("id")
+    }
+    columns: set[str] = set()
+    for key in record.get("keys") or []:
+        if not isinstance(key, Mapping):
+            continue
+        key_cols = [
+            str(elem.get("name") or elem["id"])
+            for ref in key.get("fields") or []
+            if isinstance(ref, Mapping)
+            and (elem := by_id.get(str(ref.get("element", "")))) is not None
+        ]
+        if len(key_cols) == 1:
+            columns.add(key_cols[0])
+    return [ColumnTest.unique(c) for c in sorted(columns)]
+
+
 def column_tests(
     document: Mapping[str, Any],
     resolve_target: ResolveTarget,
     *,
     module_id: str | None = None,
 ) -> list[ColumnTest]:
-    """Return all deterministic column tests (relationships + accepted_values)."""
-    tests = relationship_tests(
-        document, resolve_target, module_id=module_id
-    ) + accepted_values_tests(document, module_id=module_id)
+    """Return all deterministic column tests (relationships, accepted_values, unique)."""
+    tests = (
+        relationship_tests(document, resolve_target, module_id=module_id)
+        + accepted_values_tests(document, module_id=module_id)
+        + unique_key_tests(document, module_id=module_id)
+    )
     return sorted(tests, key=lambda t: (t.column, t.kind))
 
 
@@ -236,4 +278,5 @@ __all__ = [
     "column_contracts",
     "column_tests",
     "relationship_tests",
+    "unique_key_tests",
 ]

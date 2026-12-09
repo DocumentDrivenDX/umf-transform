@@ -374,6 +374,15 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
     schema_yml = (out1 / "dbt/models/schema.yml").read_text(encoding="utf-8")
     assert "to: ref('ingested_customers')" in schema_yml
     assert 'values: ["standard", "preferred", "enterprise"]' in schema_yml
+    # Single-column primary keys get a dbt-core ``unique`` test after ``not_null``.
+    for model, pk in (
+        ("ingested_customers", "customer_id"),
+        ("ingested_orders", "order_id"),
+        ("gold_customer_order_summary", "customer_id"),
+    ):
+        block = schema_yml.split(f"  - name: {model}\n", 1)[1].split("\n  - name: ", 1)[0]
+        column = block.split(f"      - name: {pk}\n", 1)[1].split("\n      - name: ", 1)[0]
+        assert column == "        data_tests:\n          - not_null\n          - unique"
 
     dbt_gold_sql = (out1 / "dbt/models/gold_customer_order_summary.sql").read_text(encoding="utf-8")
     assert "{{ ref('ingested_customers') }} AS c" in dbt_gold_sql

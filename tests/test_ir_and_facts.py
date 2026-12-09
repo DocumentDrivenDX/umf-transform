@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,6 +14,7 @@ from umf_transform.schema_facts import (
     column_contracts,
     column_tests,
     relationship_tests,
+    unique_key_tests,
 )
 
 
@@ -158,6 +160,66 @@ def test_schema_facts_relationships_and_typed_accepted_values() -> None:
     contracts = column_contracts(doc)
     assert [c.data_type for c in contracts] == ["VARCHAR", "VARCHAR", "INTEGER"]
     assert all(c.not_null for c in contracts)
+
+
+def _keyed_line_items_doc(keys: list[dict[str, Any]]) -> dict[str, object]:
+    def ref(element: str) -> dict[str, str]:
+        return {"module": "line_items", "element": element}
+
+    return {
+        "umf": "0.10.0",
+        "id": "commerce.line_items",
+        "modules": [
+            {
+                "id": "line_items",
+                "namespace": "commerce.line_items",
+                "elements": [
+                    *(
+                        {
+                            "id": name,
+                            "name": name,
+                            "kind": "field",
+                            "scalarType": "string",
+                            "nullability": "required",
+                        }
+                        for name in ("line_item_id", "order_id", "line_number", "sku")
+                    ),
+                    {
+                        "id": "LineItem",
+                        "name": "LineItem",
+                        "kind": "record",
+                        "members": [
+                            ref(name) for name in ("line_item_id", "order_id", "line_number", "sku")
+                        ],
+                        "keys": [
+                            {**key, "fields": [ref(f) for f in key["fields"]]} for key in keys
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def test_unique_key_tests_cover_single_column_keys_only() -> None:
+    doc = _keyed_line_items_doc([
+        {"id": "pk_line_item", "primary": True, "fields": ["line_item_id"]},
+        {"id": "uq_order_line", "fields": ["order_id", "line_number"]},
+        {"id": "uq_sku", "fields": ["sku"]},
+    ])
+    tests = unique_key_tests(doc)
+    assert [(t.column, t.kind) for t in tests] == [("line_item_id", "unique"), ("sku", "unique")]
+    assert [(t.column, t.kind) for t in column_tests(doc, lambda _: None)] == [
+        ("line_item_id", "unique"),
+        ("sku", "unique"),
+    ]
+
+
+def test_unique_key_tests_skip_composite_primary_key() -> None:
+    doc = _keyed_line_items_doc([
+        {"id": "pk_order_line", "primary": True, "fields": ["order_id", "line_number"]},
+    ])
+    assert unique_key_tests(doc) == []
 
 
 def test_core_modules_never_import_emitters_or_dbt() -> None:

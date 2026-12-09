@@ -59,7 +59,7 @@ flowchart LR
 ## Sibling Emitters
 
 - **Direct SQL emitter (`emitters/sql.py`)**: builds raw-to-ingested cast expressions (honoring `castFormat` and `fallbackFormats` via `COALESCE(TRY_CAST/CAST(...))` patterns) and curated/gold derivation & survivorship SQL (`COALESCE`, joins, group-by, filters) directly from `TableTransformSpec` and `LogicalPlan`.
-- **dbt emitter (`emitters/dbt.py`)**: sibling emitter consuming `LogicalPlan`, `schema_facts`, `adapter`, and shared `emitters.sql` projection helpers to emit `dbt_project.yml`, `models/schema.yml` (with type-faithful `accepted_values` scalars and `relationships` tests), and `models/<node_id>.sql` using `{{ source(...) }}` and `{{ ref(...) }}`.
+- **dbt emitter (`emitters/dbt.py`)**: sibling emitter consuming `LogicalPlan`, `schema_facts`, `adapter`, and shared `emitters.sql` projection helpers to emit `dbt_project.yml`, `models/schema.yml` (with type-faithful `accepted_values` scalars, `relationships` tests, and `unique` tests for single-column record keys), and `models/<node_id>.sql` using `{{ source(...) }}` and `{{ ref(...) }}`.
 
 ## Connect-Safe Quality Router
 

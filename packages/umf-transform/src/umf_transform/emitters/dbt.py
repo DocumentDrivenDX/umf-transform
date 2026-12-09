@@ -62,6 +62,8 @@ def _render_column_tests(tests: list[ColumnTest]) -> list[str]:
                 "              arguments:",
                 f"                values: {rendered}",
             ])
+        elif test.kind == "unique":
+            lines.append("          - unique")
     return lines
 
 
