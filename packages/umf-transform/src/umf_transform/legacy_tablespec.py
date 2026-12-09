@@ -415,12 +415,121 @@ def _collect_gold_dependencies(
     return deps
 
 
-def convert_legacy_tablespec(legacy: Mapping[str, Any]) -> dict[str, Any]:
-    """Convert a legacy TableSpec v1.0 mapping into a canonical UMF 0.10.0 document."""
+def _domain_type_diagnostic(severity: str, code: str, path: str, message: str) -> dict[str, str]:
+    return {"severity": severity, "code": code, "path": path, "message": message}
+
+
+def _retain_domain_types(
+    all_cols: Sequence[Any],
+    domain_types: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """Carry TableSpec ``domain_type`` annotations into ``legacyTableSpec``.
+
+    CONTRACT-078 forbids inferring a core ``semanticTypes`` reference from a
+    native ``domain_type``, so the values are retained verbatim under the
+    module-scope ``umf.transform`` member ``legacyTableSpec`` and every one is
+    reported. Definitions (descriptions) live in the domain registry, not the
+    table, and are retained only when the caller supplies that registry.
+    """
+    diagnostics: list[dict[str, str]] = []
+    by_column: dict[str, Any] = {}
+    for index, col in enumerate(all_cols):
+        if not isinstance(col, Mapping) or not col.get("name"):
+            continue
+        value = col.get("domain_type")
+        if value is None:
+            continue
+        by_column[str(col["name"])] = value
+        diagnostics.append(
+            _domain_type_diagnostic(
+                "info",
+                "TABLESPEC_DOMAIN_TYPE_RETAINED",
+                f"/columns/{index}/domain_type",
+                f"domain_type {value!r} is retained verbatim under umf.transform "
+                "legacyTableSpec.domainTypes; no semanticTypes reference, validation rule "
+                "or sample generator is inferred from it (CONTRACT-078).",
+            )
+        )
+    if not by_column:
+        return None, diagnostics
+
+    retained: dict[str, Any] = {"domainTypes": by_column}
+    referenced = sorted({v for v in by_column.values() if isinstance(v, str)})
+    if domain_types is None:
+        diagnostics.append(
+            _domain_type_diagnostic(
+                "warning",
+                "TABLESPEC_DOMAIN_TYPE_DEFINITIONS_NOT_SUPPLIED",
+                "/columns",
+                "domain type definitions (descriptions) live in the domain registry, not "
+                f"the table, and were not supplied for {', '.join(referenced)}; pass the "
+                "domain registry (a domain pack's domain_types) to retain them.",
+            )
+        )
+        return retained, diagnostics
+
+    definitions: dict[str, Any] = {}
+    for name in referenced:
+        if name in domain_types:
+            definitions[name] = domain_types[name]
+        else:
+            diagnostics.append(
+                _domain_type_diagnostic(
+                    "warning",
+                    "TABLESPEC_DOMAIN_TYPE_UNDEFINED",
+                    "/columns",
+                    f"domain type {name!r} is not defined in the supplied domain registry.",
+                )
+            )
+    if definitions:
+        retained["domainTypeDefinitions"] = definitions
+    return retained, diagnostics
+
+
+def _build_module_transform_ext(
+    legacy: Mapping[str, Any],
+    table_name: str,
+    stage: str,
+    raw_cols: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    transform_ext: dict[str, Any] = {
+        "stage": stage,
+        "output": {"tableName": table_name},
+    }
+    source_spec = _convert_source(legacy, table_name, stage)
+    if source_spec is not None:
+        transform_ext["source"] = source_spec
+    ingestion_spec = _convert_ingestion(legacy, has_pk=bool(legacy.get("primary_key")))
+    if ingestion_spec is not None:
+        transform_ext["ingestion"] = ingestion_spec
+    if stage == "gold":
+        deps = _collect_gold_dependencies(legacy, raw_cols)
+        if deps:
+            transform_ext["dependencies"] = deps
+    foreign_keys = _convert_foreign_keys(legacy)
+    if foreign_keys:
+        transform_ext["foreignKeys"] = foreign_keys
+    return transform_ext
+
+
+def convert_legacy_tablespec_with_report(
+    legacy: Mapping[str, Any],
+    *,
+    domain_types: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Convert a legacy TableSpec v1.0 mapping and report what was not interpreted.
+
+    ``domain_types`` is the domain registry (for example a domain pack's
+    ``domain_types`` mapping); definitions of the domain types the table uses
+    are retained with the converted document. The report lists one diagnostic
+    (``severity``, ``code``, ``path``, ``message``) per retained-but-uninterpreted
+    native value.
+    """
     table_name = str(legacy["table_name"])
     module_id = table_name
     record_id = _to_pascal_case(table_name)
-    raw_cols = [c for c in legacy.get("columns") or [] if isinstance(c, Mapping) and c.get("name")]
+    all_cols = list(legacy.get("columns") or [])
+    raw_cols = [c for c in all_cols if isinstance(c, Mapping) and c.get("name")]
 
     has_derivations = bool(legacy.get("derivations")) or any(
         isinstance(c.get("derivation"), Mapping)
@@ -448,23 +557,10 @@ def convert_legacy_tablespec(legacy: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(legacy.get("description"), str) and legacy["description"]:
         record_element["description"] = legacy["description"]
 
-    transform_ext: dict[str, Any] = {
-        "stage": stage,
-        "output": {"tableName": table_name},
-    }
-    source_spec = _convert_source(legacy, table_name, stage)
-    if source_spec is not None:
-        transform_ext["source"] = source_spec
-    ingestion_spec = _convert_ingestion(legacy, has_pk=bool(legacy.get("primary_key")))
-    if ingestion_spec is not None:
-        transform_ext["ingestion"] = ingestion_spec
-    if stage == "gold":
-        deps = _collect_gold_dependencies(legacy, raw_cols)
-        if deps:
-            transform_ext["dependencies"] = deps
-    foreign_keys = _convert_foreign_keys(legacy)
-    if foreign_keys:
-        transform_ext["foreignKeys"] = foreign_keys
+    transform_ext = _build_module_transform_ext(legacy, table_name, stage, raw_cols)
+    legacy_retained, diagnostics = _retain_domain_types(all_cols, domain_types)
+    if legacy_retained is not None:
+        transform_ext["legacyTableSpec"] = legacy_retained
 
     module_extensions: dict[str, Any] = {"umf.transform": transform_ext}
     expectations = _convert_expectations(legacy, table_name)
@@ -489,7 +585,20 @@ def convert_legacy_tablespec(legacy: Mapping[str, Any]) -> dict[str, Any]:
     }
     if isinstance(legacy.get("description"), str) and legacy["description"]:
         doc["title"] = legacy["description"]
+    return doc, diagnostics
+
+
+def convert_legacy_tablespec(
+    legacy: Mapping[str, Any],
+    *,
+    domain_types: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Convert a legacy TableSpec v1.0 mapping into a canonical UMF 0.10.0 document.
+
+    See :func:`convert_legacy_tablespec_with_report` for the diagnostics.
+    """
+    doc, _ = convert_legacy_tablespec_with_report(legacy, domain_types=domain_types)
     return doc
 
 
-__all__ = ["convert_legacy_tablespec"]
+__all__ = ["convert_legacy_tablespec", "convert_legacy_tablespec_with_report"]

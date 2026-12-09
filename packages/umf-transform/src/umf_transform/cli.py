@@ -20,7 +20,7 @@ from umf_transform.backbone import verify_manifest_digests
 from umf_transform.bootstrap import bootstrap_from_rows
 from umf_transform.compile import compile_documents
 from umf_transform.excel import export_umf_to_workbook, import_workbook_to_umf
-from umf_transform.legacy_tablespec import convert_legacy_tablespec
+from umf_transform.legacy_tablespec import convert_legacy_tablespec_with_report
 
 
 def _add_authoring_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -33,6 +33,14 @@ def _add_authoring_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
         "--out",
         required=True,
         help="Destination path for the converted canonical UMF 0.10.0 JSON document.",
+    )
+    migrate_cmd.add_argument(
+        "--domain-pack",
+        default=None,
+        help=(
+            "Optional domain pack (JSON/YAML with a domain_types mapping) whose definitions "
+            "of the table's domain types are retained with the converted document."
+        ),
     )
 
     boot_cmd = sub.add_parser(
@@ -196,11 +204,28 @@ def _run_migrate(args: argparse.Namespace) -> int:
     if not isinstance(raw, Mapping):
         print(f"error: legacy spec must decode to a mapping: {src_path}", file=sys.stderr)
         return 1
-    converted = convert_legacy_tablespec(raw)
+    domain_types: Mapping[str, Any] | None = None
+    if args.domain_pack is not None:
+        pack_path = Path(args.domain_pack)
+        if not pack_path.is_file():
+            print(f"error: domain pack not found: {pack_path}", file=sys.stderr)
+            return 1
+        pack = yaml.safe_load(pack_path.read_text(encoding="utf-8"))
+        if not isinstance(pack, Mapping) or not isinstance(pack.get("domain_types"), Mapping):
+            print(f"error: domain pack has no domain_types mapping: {pack_path}", file=sys.stderr)
+            return 1
+        domain_types = pack["domain_types"]
+    converted, diagnostics = convert_legacy_tablespec_with_report(raw, domain_types=domain_types)
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(converted, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(json.dumps({"status": "ok", "output": str(out_path), "id": converted["id"]}, indent=2))
+    status = {
+        "status": "ok",
+        "output": str(out_path),
+        "id": converted["id"],
+        "diagnostics": diagnostics,
+    }
+    print(json.dumps(status, indent=2))
     return 0
 
 

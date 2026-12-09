@@ -43,7 +43,10 @@ from umf_transform.ingestion import (
     parse_ingestion_source,
 )
 from umf_transform.ir import LogicalEdge, LogicalPlan, NodeRole, PlanNode
-from umf_transform.legacy_tablespec import convert_legacy_tablespec
+from umf_transform.legacy_tablespec import (
+    convert_legacy_tablespec,
+    convert_legacy_tablespec_with_report,
+)
 from umf_transform.sample_data import generate_sample_rows
 from umf_transform.schema_facts import (
     ColumnContract,
@@ -100,6 +103,7 @@ __all__ = [
     "compare_engine_outputs",
     "compile_documents",
     "convert_legacy_tablespec",
+    "convert_legacy_tablespec_with_report",
     "emit_source_read_plan",
     "export_umf_to_workbook",
     "generate_sample_rows",

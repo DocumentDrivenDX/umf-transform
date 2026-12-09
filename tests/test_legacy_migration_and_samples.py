@@ -4,7 +4,11 @@
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
+
+import pytest
 
 from umf_quality import (
     QualityStage,
@@ -12,8 +16,12 @@ from umf_quality import (
     generate_baseline_suite,
     is_field_nullable,
 )
+from umf_transform import cli
 from umf_transform.adapter import parse_transform_document
-from umf_transform.legacy_tablespec import convert_legacy_tablespec
+from umf_transform.legacy_tablespec import (
+    convert_legacy_tablespec,
+    convert_legacy_tablespec_with_report,
+)
 from umf_transform.sample_data import generate_sample_rows
 
 
@@ -398,3 +406,118 @@ def test_sample_rows_from_migrated_legacy_spec_pass_quality() -> None:
     result = TabularQualityExecutor().evaluate(suite, rows, stage="ingested")
     assert result.passed is True
     assert result.failed_results() == []
+
+
+def _legacy_with_domain_types() -> dict[str, object]:
+    legacy = _legacy_commerce_shipment()
+    columns = [dict(c) for c in legacy["columns"]]  # type: ignore[attr-defined]
+    by_name = {c["name"]: c for c in columns}
+    by_name["weight_kg"]["domain_type"] = "mass_kg"
+    by_name["shipping_rate"]["domain_type"] = "currency_usd"
+    by_name["notes"]["domain_type"] = None
+    legacy["columns"] = columns
+    return legacy
+
+
+_DOMAIN_TYPES = {
+    "mass_kg": {"description": "Gross package mass in kilograms."},
+    "currency_usd": {"description": "Amount in US dollars.", "unit": "USD"},
+    "unused_type": {"description": "Not referenced by the table."},
+}
+
+
+def test_convert_legacy_tablespec_retains_domain_types_and_definitions() -> None:
+    doc, diagnostics = convert_legacy_tablespec_with_report(
+        _legacy_with_domain_types(), domain_types=_DOMAIN_TYPES
+    )
+    mod_tx = doc["modules"][0]["extensions"]["umf.transform"]
+    assert mod_tx["legacyTableSpec"] == {
+        "domainTypes": {"weight_kg": "mass_kg", "shipping_rate": "currency_usd"},
+        "domainTypeDefinitions": {
+            "currency_usd": {"description": "Amount in US dollars.", "unit": "USD"},
+            "mass_kg": {"description": "Gross package mass in kilograms."},
+        },
+    }
+    columns = _legacy_with_domain_types()["columns"]
+    index = {c["name"]: i for i, c in enumerate(columns)}  # type: ignore[union-attr]
+    assert [(d["severity"], d["code"], d["path"]) for d in diagnostics] == [
+        ("info", "TABLESPEC_DOMAIN_TYPE_RETAINED", f"/columns/{index['weight_kg']}/domain_type"),
+        (
+            "info",
+            "TABLESPEC_DOMAIN_TYPE_RETAINED",
+            f"/columns/{index['shipping_rate']}/domain_type",
+        ),
+    ]
+    # No core semanticTypes reference is inferred from a native domain_type (CONTRACT-078).
+    assert all("semanticTypes" not in e for e in doc["modules"][0]["elements"])
+    # The retained member does not disturb compilation.
+    assert parse_transform_document(doc).table_name == "shipments"
+
+
+def test_convert_legacy_tablespec_reports_missing_domain_type_definitions() -> None:
+    legacy = _legacy_with_domain_types()
+    doc, diagnostics = convert_legacy_tablespec_with_report(legacy)
+    retained = doc["modules"][0]["extensions"]["umf.transform"]["legacyTableSpec"]
+    assert retained == {"domainTypes": {"weight_kg": "mass_kg", "shipping_rate": "currency_usd"}}
+    warnings = [d for d in diagnostics if d["severity"] == "warning"]
+    assert [d["code"] for d in warnings] == ["TABLESPEC_DOMAIN_TYPE_DEFINITIONS_NOT_SUPPLIED"]
+    assert "currency_usd, mass_kg" in warnings[0]["message"]
+
+    _, partial = convert_legacy_tablespec_with_report(
+        legacy, domain_types={"mass_kg": _DOMAIN_TYPES["mass_kg"]}
+    )
+    undefined = [d for d in partial if d["code"] == "TABLESPEC_DOMAIN_TYPE_UNDEFINED"]
+    assert len(undefined) == 1
+    assert "'currency_usd'" in undefined[0]["message"]
+
+    # The plain converter returns the same document without the report.
+    assert convert_legacy_tablespec(legacy) == doc
+
+
+def test_convert_legacy_tablespec_without_domain_types_is_unchanged() -> None:
+    doc, diagnostics = convert_legacy_tablespec_with_report(_legacy_commerce_shipment())
+    assert "legacyTableSpec" not in doc["modules"][0]["extensions"]["umf.transform"]
+    assert diagnostics == []
+
+
+def test_migrate_tablespec_cli_retains_domain_pack_definitions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec_path = tmp_path / "shipments.json"
+    spec_path.write_text(json.dumps(_legacy_with_domain_types()), encoding="utf-8")
+    pack_path = tmp_path / "pack.json"
+    pack_path.write_text(
+        json.dumps({"id": "logistics", "version": "1.0.0", "domain_types": _DOMAIN_TYPES}),
+        encoding="utf-8",
+    )
+    out_path = tmp_path / "out" / "shipments.umf.json"
+
+    rc = cli.main([
+        "migrate-tablespec",
+        str(spec_path),
+        "--out",
+        str(out_path),
+        "--domain-pack",
+        str(pack_path),
+    ])
+    assert rc == 0
+    status = json.loads(capsys.readouterr().out)
+    assert [d["code"] for d in status["diagnostics"]] == ["TABLESPEC_DOMAIN_TYPE_RETAINED"] * 2
+
+    written = json.loads(out_path.read_text(encoding="utf-8"))
+    retained = written["modules"][0]["extensions"]["umf.transform"]["legacyTableSpec"]
+    assert sorted(retained["domainTypeDefinitions"]) == ["currency_usd", "mass_kg"]
+
+    bad_pack = tmp_path / "bad.json"
+    bad_pack.write_text(json.dumps({"id": "logistics"}), encoding="utf-8")
+    assert (
+        cli.main([
+            "migrate-tablespec",
+            str(spec_path),
+            "--out",
+            str(out_path),
+            "--domain-pack",
+            str(bad_pack),
+        ])
+        == 1
+    )
