@@ -46,6 +46,19 @@ uv run umf-transform import-excel orders.xlsx --out orders.reviewed.umf.json
 uv run umf-transform migrate-tablespec legacy_table.yaml --out canonical.umf.json
 ```
 
+`migrate-tablespec` prints a JSON status whose `diagnostics` list every native TableSpec value it retained without interpreting. Column `domain_type` annotations have no canonical UMF equivalent: CONTRACT-078 forbids inferring a core `semanticTypes` reference from them. The migrator keeps them verbatim in the module-scope `umf.transform` member `legacyTableSpec`:
+
+```json
+"legacyTableSpec": {
+  "domainTypes": {"weight_kg": "mass_kg"},
+  "domainTypeDefinitions": {"mass_kg": {"description": "Gross package mass in kilograms."}}
+}
+```
+
+`domainTypes` maps column name to the native `domain_type`. Domain type definitions (descriptions) live in the domain registry, not in the table. Pass `--domain-pack pack.json` to copy the definitions of the types the table uses into `domainTypeDefinitions`. Without it, the migrator warns that the definitions were not supplied. `--domain-pack` may be repeated to merge several packs (a type defined differently by two packs is an error); pack type names must be strings, so quote names such as `no` or `on` that YAML would read as booleans. A `domain_type` that is blank is ignored, and one that is not a string is reported and not retained. `export-excel` and `import-excel` carry `legacyTableSpec` in an optional `legacy_table_spec` JSON row on the Overview sheet. Nothing in the compiler reads `legacyTableSpec`.
+
+`legacyTableSpec` is not yet part of the `umf.transform` 0.1.0 schema in `DocumentDrivenDX/umf`; it is a local retention member until it is registered upstream (see `AGENTS.md`, Spec-in-UMF).
+
 Evaluate a generated or declarative quality suite in pure Python (no Spark driver or warehouse connection required):
 
 ```python
