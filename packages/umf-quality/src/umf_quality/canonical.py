@@ -288,9 +288,37 @@ def _field_baseline_expectations(
     return out
 
 
+def resolve_key_columns(
+    key: Mapping[str, Any],
+    fields_by_id: Mapping[str, Mapping[str, Any]],
+    module_id: str | None,
+) -> tuple[list[str], bool]:
+    """Resolve a record key's field refs to column names.
+
+    ``fields_by_id`` must index only the target record's field elements. A ref
+    whose ``module`` names another module, or whose ``element`` is not one of
+    those fields, is unresolved. Returns the resolved column names plus whether
+    *every* ref resolved, so callers never treat a partially resolved composite
+    key as a single-column key.
+    """
+    columns: list[str] = []
+    complete = True
+    for ref in key.get("fields") or []:
+        ref_module = ref.get("module") if isinstance(ref, Mapping) else None
+        elem = None
+        if isinstance(ref, Mapping) and (not ref_module or ref_module == module_id):
+            elem = fields_by_id.get(str(ref.get("element", "")))
+        if elem is None:
+            complete = False
+        else:
+            columns.append(str(elem.get("name") or elem["id"]))
+    return columns, complete
+
+
 def _key_baseline_expectations(
     record: Mapping[str, Any] | None,
-    by_id: Mapping[str, Mapping[str, Any]],
+    fields_by_id: Mapping[str, Mapping[str, Any]],
+    module_id: str | None,
 ) -> list[Expectation]:
     """Synthesize uniqueness and primary-key non-null checks from record keys."""
     if not isinstance(record, Mapping):
@@ -299,14 +327,8 @@ def _key_baseline_expectations(
     for key in record.get("keys") or []:
         if not isinstance(key, Mapping):
             continue
-        key_cols: list[str] = []
-        for ref in key.get("fields") or []:
-            if not isinstance(ref, Mapping):
-                continue
-            elem = by_id.get(str(ref.get("element", "")))
-            if elem is not None:
-                key_cols.append(str(elem.get("name") or elem["id"]))
-        if len(key_cols) == 1:
+        key_cols, complete = resolve_key_columns(key, fields_by_id, module_id)
+        if complete and len(key_cols) == 1:
             out.append(
                 Expectation(
                     expectation_type="expect_column_values_to_be_unique",
@@ -334,12 +356,12 @@ def extract_baseline_expectations(
 ) -> list[Expectation]:
     """Synthesize structural and constraint baseline checks from canonical UMF core."""
     module = extract_module(document, module_id=module_id)
-    by_id = _element_index(module)
     record, fields = extract_record_and_fields(module)
+    fields_by_id = {str(f["id"]): f for f in fields if f.get("id")}
     out: list[Expectation] = []
     for field_elem in fields:
         out.extend(_field_baseline_expectations(field_elem, context=context))
-    out.extend(_key_baseline_expectations(record, by_id))
+    out.extend(_key_baseline_expectations(record, fields_by_id, module.get("id")))
     return out
 
 
@@ -349,6 +371,7 @@ __all__ = [
     "extract_declared_expectations",
     "extract_module",
     "extract_record_and_fields",
+    "resolve_key_columns",
     "is_field_nullable",
     "load_umf_document",
 ]

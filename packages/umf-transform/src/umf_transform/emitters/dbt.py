@@ -22,6 +22,7 @@ from umf_transform.schema_facts import (
     ColumnTest,
     column_contracts,
     column_tests,
+    primary_key_columns,
 )
 
 
@@ -62,6 +63,8 @@ def _render_column_tests(tests: list[ColumnTest]) -> list[str]:
                 "              arguments:",
                 f"                values: {rendered}",
             ])
+        elif test.kind == "unique":
+            lines.append("          - unique")
     return lines
 
 
@@ -115,6 +118,7 @@ def _render_schema_yml(
         tests_by_col: dict[str, list[ColumnTest]] = {}
         for test in column_tests(spec.document, resolve_target, module_id=spec.module_id):
             tests_by_col.setdefault(test.column, []).append(test)
+        pk_columns = primary_key_columns(spec.document, module_id=spec.module_id)
 
         if not contracts:
             continue
@@ -122,11 +126,12 @@ def _render_schema_yml(
         for contract in contracts:
             lines.append(f"      - name: {contract.name}")
             col_tests = tests_by_col.get(contract.name, [])
-            if contract.not_null or col_tests:
+            not_null = contract.not_null or contract.name in pk_columns
+            if not_null or col_tests:
                 test_lines = _render_column_tests(col_tests)
-                if contract.not_null and not test_lines:
+                if not_null and not test_lines:
                     lines.extend(["        data_tests:", "          - not_null"])
-                elif contract.not_null:
+                elif not_null:
                     lines.append("        data_tests:")
                     lines.append("          - not_null")
                     lines.extend(test_lines[1:])
