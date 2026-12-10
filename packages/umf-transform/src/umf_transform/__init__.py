@@ -52,7 +52,9 @@ from umf_transform.schema_facts import (
     accepted_values_tests,
     column_contracts,
     column_tests,
+    primary_key_columns,
     relationship_tests,
+    unique_key_tests,
 )
 from umf_transform.sql_runtime import (
     DuckDbEngine,
@@ -111,5 +113,7 @@ __all__ = [
     "run_committed_artifacts",
     "run_conformance_suite",
     "split_sql_statements",
+    "primary_key_columns",
+    "unique_key_tests",
     "verify_manifest_digests",
 ]

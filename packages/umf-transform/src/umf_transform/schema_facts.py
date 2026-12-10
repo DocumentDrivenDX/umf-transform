@@ -16,6 +16,7 @@ from umf_quality.canonical import (
     extract_module,
     extract_record_and_fields,
     is_field_nullable,
+    resolve_key_columns,
 )
 
 _SET_MEMBERSHIP_TYPE = "expect_column_values_to_be_in_set"
@@ -56,6 +57,11 @@ class ColumnTest:
             to_model=to_model,
             to_field=to_field,
         )
+
+    @classmethod
+    def unique(cls, column: str) -> ColumnTest:
+        """Create a uniqueness test for a single-column record key."""
+        return cls(column=column, kind="unique")
 
     @classmethod
     def accepted_values(cls, column: str, *, values: list[Any]) -> ColumnTest:
@@ -215,16 +221,67 @@ def accepted_values_tests(
     return [by_column[c] for c in sorted(by_column)]
 
 
+def unique_key_tests(
+    document: Mapping[str, Any],
+    *,
+    module_id: str | None = None,
+) -> list[ColumnTest]:
+    """Derive ``unique`` tests for single-column record keys (primary or not).
+
+    Mirrors the ``expect_column_values_to_be_unique`` baseline that
+    ``umf_quality`` synthesizes from record keys. Composite keys yield no test
+    here, as they yield no column-level uniqueness expectation there.
+    """
+    module = extract_module(document, module_id=module_id)
+    record, fields = extract_record_and_fields(module)
+    if not isinstance(record, Mapping):
+        return []
+    fields_by_id = {str(f["id"]): f for f in fields if f.get("id")}
+    columns: set[str] = set()
+    for key in record.get("keys") or []:
+        if not isinstance(key, Mapping):
+            continue
+        key_cols, complete = resolve_key_columns(key, fields_by_id, module.get("id"))
+        if complete and len(key_cols) == 1:
+            columns.add(key_cols[0])
+    return [ColumnTest.unique(c) for c in sorted(columns)]
+
+
+def primary_key_columns(
+    document: Mapping[str, Any],
+    *,
+    module_id: str | None = None,
+) -> frozenset[str]:
+    """Columns of the record's ``primary`` keys, which must never be NULL.
+
+    Mirrors the ``expect_column_values_to_not_be_null`` baseline that
+    ``umf_quality`` synthesizes for primary-key columns, independent of the
+    field's declared nullability.
+    """
+    module = extract_module(document, module_id=module_id)
+    record, fields = extract_record_and_fields(module)
+    if not isinstance(record, Mapping):
+        return frozenset()
+    fields_by_id = {str(f["id"]): f for f in fields if f.get("id")}
+    columns: set[str] = set()
+    for key in record.get("keys") or []:
+        if isinstance(key, Mapping) and key.get("primary"):
+            columns.update(resolve_key_columns(key, fields_by_id, module.get("id"))[0])
+    return frozenset(columns)
+
+
 def column_tests(
     document: Mapping[str, Any],
     resolve_target: ResolveTarget,
     *,
     module_id: str | None = None,
 ) -> list[ColumnTest]:
-    """Return all deterministic column tests (relationships + accepted_values)."""
-    tests = relationship_tests(
-        document, resolve_target, module_id=module_id
-    ) + accepted_values_tests(document, module_id=module_id)
+    """Return all deterministic column tests (relationships, accepted_values, unique)."""
+    tests = (
+        relationship_tests(document, resolve_target, module_id=module_id)
+        + accepted_values_tests(document, module_id=module_id)
+        + unique_key_tests(document, module_id=module_id)
+    )
     return sorted(tests, key=lambda t: (t.column, t.kind))
 
 
@@ -235,5 +292,7 @@ __all__ = [
     "accepted_values_tests",
     "column_contracts",
     "column_tests",
+    "primary_key_columns",
     "relationship_tests",
+    "unique_key_tests",
 ]

@@ -374,6 +374,15 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
     schema_yml = (out1 / "dbt/models/schema.yml").read_text(encoding="utf-8")
     assert "to: ref('ingested_customers')" in schema_yml
     assert 'values: ["standard", "preferred", "enterprise"]' in schema_yml
+    # Single-column primary keys get a dbt-core ``unique`` test after ``not_null``.
+    for model, pk in (
+        ("ingested_customers", "customer_id"),
+        ("ingested_orders", "order_id"),
+        ("gold_customer_order_summary", "customer_id"),
+    ):
+        block = schema_yml.split(f"  - name: {model}\n", 1)[1].split("\n  - name: ", 1)[0]
+        column = block.split(f"      - name: {pk}\n", 1)[1].split("\n      - name: ", 1)[0]
+        assert column == "        data_tests:\n          - not_null\n          - unique"
 
     dbt_gold_sql = (out1 / "dbt/models/gold_customer_order_summary.sql").read_text(encoding="utf-8")
     assert "{{ ref('ingested_customers') }} AS c" in dbt_gold_sql
@@ -429,3 +438,41 @@ def test_compile_e2e_emits_ldp_and_gx_suites(tmp_path: Path) -> None:
     gx_orders = json.loads((out_dir / "quality/orders.gx.json").read_text(encoding="utf-8"))
     assert gx_orders["expectation_suite_name"] == "Order_quality_suite"
     assert len(gx_orders["expectations"]) > 0
+
+
+def test_primary_key_gets_not_null_even_when_field_is_nullable(tmp_path: Path) -> None:
+    doc = _customers_doc()
+    elements = doc["modules"][0]["elements"]  # type: ignore[index]
+    for elem in elements:
+        if elem["id"] == "customer_id":
+            elem["nullability"] = "absent-allowed"
+    record = {
+        "id": "Customer",
+        "name": "Customer",
+        "kind": "record",
+        "members": [{"module": "customers", "element": e["id"]} for e in elements],
+        "keys": [
+            {
+                "id": "pk_customer",
+                "primary": True,
+                "fields": [{"module": "customers", "element": "customer_id"}],
+            },
+            {
+                "id": "uq_tier",
+                "fields": [{"module": "customers", "element": "tier"}],
+            },
+        ],
+    }
+    elements.append(record)
+    for elem in elements:
+        if elem["id"] == "tier":
+            elem["nullability"] = "absent-allowed"
+    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+    schema_yml = (tmp_path / "dbt/models/schema.yml").read_text(encoding="utf-8")
+    block = schema_yml.split("      - name: customer_id\n", 1)[1].split("\n      - name: ", 1)[0]
+    assert block == "        data_tests:\n          - not_null\n          - unique"
+    # Nullable alternate key: ``unique`` alone, with a well-formed data_tests header.
+    tier = schema_yml.split("      - name: tier\n", 1)[1].split("\n      - name: ", 1)[0]
+    assert tier.startswith("        data_tests:\n          - accepted_values:")
+    assert tier.endswith("          - unique")
+    assert "not_null" not in tier
