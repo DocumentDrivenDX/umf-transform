@@ -35,6 +35,7 @@ OVERVIEW_FIELDS = (
     "source_kind",
     "source_relation",
     "ingestion_mode",
+    "legacy_table_spec",
 )
 
 COLUMNS_HEADERS = (
@@ -175,6 +176,12 @@ def _merged_transform_ext(
     return merged
 
 
+def _format_legacy_table_spec(raw: Any) -> str:
+    if isinstance(raw, Mapping) and raw:
+        return json.dumps(dict(raw), sort_keys=True)
+    return ""
+
+
 def _format_cast_format(raw: Any) -> str:
     if isinstance(raw, str):
         return raw
@@ -217,8 +224,12 @@ def _build_overview_pairs(
         "source_kind": str(src.get("kind") or ""),
         "source_relation": src_rel,
         "ingestion_mode": str(ing.get("mode") or ""),
+        "legacy_table_spec": _format_legacy_table_spec(ext.get("legacyTableSpec")),
     }
-    return [(key, values[key]) for key in OVERVIEW_FIELDS]
+    # The legacy row is optional: emit it only when a migration retained something.
+    return [
+        (key, values[key]) for key in OVERVIEW_FIELDS if key != "legacy_table_spec" or values[key]
+    ]
 
 
 def _build_column_row(field_elem: Mapping[str, Any], pk_set: set[str]) -> list[Any]:
@@ -564,6 +575,9 @@ def _parse_overview_metadata(overview: Mapping[str, Any]) -> dict[str, Any]:
         "source_kind": source_kind,
         "source_relation": _clean_str(overview.get("source_relation")),
         "ingestion_mode": ingestion_mode,
+        "legacy_table_spec": _parse_json_dict(
+            overview.get("legacy_table_spec"), field="legacy_table_spec"
+        ),
     }
 
 
@@ -710,6 +724,8 @@ def _build_module_extensions(
         transform_ext["ingestion"] = {"mode": meta["ingestion_mode"]}
     if foreign_keys:
         transform_ext["foreignKeys"] = foreign_keys
+    if meta["legacy_table_spec"]:
+        transform_ext["legacyTableSpec"] = meta["legacy_table_spec"]
 
     extensions: dict[str, Any] = {"umf.transform": transform_ext}
     if expectations:

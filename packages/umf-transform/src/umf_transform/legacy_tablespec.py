@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import datetime
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -419,6 +420,99 @@ def _domain_type_diagnostic(severity: str, code: str, path: str, message: str) -
     return {"severity": severity, "code": code, "path": path, "message": message}
 
 
+def _json_safe(value: Any) -> Any:
+    """Return a fresh, JSON-serialisable, key-sortable copy of a YAML/JSON value.
+
+    Mapping keys become strings (booleans as ``"true"``/``"false"``), dates and
+    times become ISO-8601 strings, and sequences become lists, so the result
+    never aliases caller data and always survives ``json.dumps(sort_keys=True)``.
+    """
+    if isinstance(value, Mapping):
+        return {_json_key(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, list | tuple | set | frozenset):
+        items = sorted(value, key=repr) if isinstance(value, set | frozenset) else value
+        return [_json_safe(v) for v in items]
+    if isinstance(value, datetime.datetime | datetime.date | datetime.time):
+        return value.isoformat()
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    return str(value)
+
+
+def _json_key(key: Any) -> str:
+    if isinstance(key, bool):
+        return "true" if key else "false"
+    if isinstance(key, datetime.datetime | datetime.date | datetime.time):
+        return key.isoformat()
+    return str(key)
+
+
+def _select_domain_types(
+    all_cols: Sequence[Any],
+) -> tuple[dict[str, tuple[int, str]], list[dict[str, str]]]:
+    """Pick each named column's final ``domain_type`` and report invalid values.
+
+    A blank value is treated as absent; a non-string value (for example a YAML
+    1.1 boolean from an unquoted ``no``) is reported and dropped. When a column
+    name repeats, the last entry wins, so the result and the diagnostics agree.
+    """
+    diagnostics: list[dict[str, str]] = []
+    winners: dict[str, tuple[int, str]] = {}
+    for index, col in enumerate(all_cols):
+        if not isinstance(col, Mapping) or not col.get("name"):
+            continue
+        name = str(col["name"])
+        value = col.get("domain_type")
+        winners.pop(name, None)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        if isinstance(value, str):
+            winners[name] = (index, value)
+            continue
+        diagnostics.append(
+            _domain_type_diagnostic(
+                "warning",
+                "TABLESPEC_DOMAIN_TYPE_INVALID",
+                f"/columns/{index}/domain_type",
+                f"domain_type {value!r} on column {name!r} is not a string and is not "
+                "retained (quote YAML booleans such as no/yes/on/off).",
+            )
+        )
+    for name, (index, value) in winners.items():
+        diagnostics.append(
+            _domain_type_diagnostic(
+                "info",
+                "TABLESPEC_DOMAIN_TYPE_RETAINED",
+                f"/columns/{index}/domain_type",
+                f"domain_type {value!r} on column {name!r} is retained verbatim under "
+                "umf.transform legacyTableSpec.domainTypes; no semanticTypes reference, "
+                "validation rule or sample generator is inferred from it (CONTRACT-078).",
+            )
+        )
+    diagnostics.sort(key=lambda d: (int(d["path"].split("/")[2]), d["code"]))
+    return winners, diagnostics
+
+
+def _resolve_domain_type_definitions(
+    referenced: Sequence[str],
+    domain_types: Mapping[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    definitions: dict[str, Any] = {}
+    diagnostics: list[dict[str, str]] = []
+    for name in referenced:
+        if name not in domain_types:
+            code = "TABLESPEC_DOMAIN_TYPE_UNDEFINED"
+            message = f"domain type {name!r} is not defined in the supplied domain registry."
+        elif not isinstance(domain_types[name], Mapping):
+            code = "TABLESPEC_DOMAIN_TYPE_DEFINITION_INVALID"
+            message = f"domain type {name!r} has a definition that is not a mapping."
+        else:
+            definitions[name] = _json_safe(domain_types[name])
+            continue
+        diagnostics.append(_domain_type_diagnostic("warning", code, "/columns", message))
+    return definitions, diagnostics
+
+
 def _retain_domain_types(
     all_cols: Sequence[Any],
     domain_types: Mapping[str, Any] | None,
@@ -431,30 +525,19 @@ def _retain_domain_types(
     reported. Definitions (descriptions) live in the domain registry, not the
     table, and are retained only when the caller supplies that registry.
     """
-    diagnostics: list[dict[str, str]] = []
-    by_column: dict[str, Any] = {}
-    for index, col in enumerate(all_cols):
-        if not isinstance(col, Mapping) or not col.get("name"):
-            continue
-        value = col.get("domain_type")
-        if value is None:
-            continue
-        by_column[str(col["name"])] = value
-        diagnostics.append(
-            _domain_type_diagnostic(
-                "info",
-                "TABLESPEC_DOMAIN_TYPE_RETAINED",
-                f"/columns/{index}/domain_type",
-                f"domain_type {value!r} is retained verbatim under umf.transform "
-                "legacyTableSpec.domainTypes; no semanticTypes reference, validation rule "
-                "or sample generator is inferred from it (CONTRACT-078).",
-            )
+    if domain_types is not None and not isinstance(domain_types, Mapping):
+        msg = (
+            "domain_types must be a mapping of type name to definition, "
+            f"got {type(domain_types).__name__}"
         )
-    if not by_column:
+        raise TypeError(msg)
+    winners, diagnostics = _select_domain_types(all_cols)
+    if not winners:
         return None, diagnostics
 
+    by_column = {name: value for name, (_, value) in winners.items()}
     retained: dict[str, Any] = {"domainTypes": by_column}
-    referenced = sorted({v for v in by_column.values() if isinstance(v, str)})
+    referenced = sorted(set(by_column.values()))
     if domain_types is None:
         diagnostics.append(
             _domain_type_diagnostic(
@@ -468,19 +551,8 @@ def _retain_domain_types(
         )
         return retained, diagnostics
 
-    definitions: dict[str, Any] = {}
-    for name in referenced:
-        if name in domain_types:
-            definitions[name] = domain_types[name]
-        else:
-            diagnostics.append(
-                _domain_type_diagnostic(
-                    "warning",
-                    "TABLESPEC_DOMAIN_TYPE_UNDEFINED",
-                    "/columns",
-                    f"domain type {name!r} is not defined in the supplied domain registry.",
-                )
-            )
+    definitions, def_diagnostics = _resolve_domain_type_definitions(referenced, domain_types)
+    diagnostics.extend(def_diagnostics)
     if definitions:
         retained["domainTypeDefinitions"] = definitions
     return retained, diagnostics

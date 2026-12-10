@@ -36,10 +36,12 @@ def _add_authoring_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
     )
     migrate_cmd.add_argument(
         "--domain-pack",
+        action="append",
         default=None,
         help=(
             "Optional domain pack (JSON/YAML with a domain_types mapping) whose definitions "
-            "of the table's domain types are retained with the converted document."
+            "of the table's domain types are retained with the converted document. "
+            "Repeat to merge several packs; a type defined differently by two packs is an error."
         ),
     )
 
@@ -195,26 +197,59 @@ def _run_validate(args: argparse.Namespace) -> int:
     return 0 if result.passed else 1
 
 
+def _load_yaml_mapping_file(path: Path, what: str) -> Any:
+    """Read a JSON/YAML file, raising ``ValueError`` with a CLI-ready message."""
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+        msg = f"{what} is not valid YAML/JSON: {path}: {exc}"
+        raise ValueError(msg) from exc
+
+
+def _load_domain_packs(paths: Sequence[str]) -> dict[str, Any]:
+    """Merge the ``domain_types`` mappings of one or more domain packs."""
+    merged: dict[str, Any] = {}
+    origin: dict[str, Path] = {}
+    for raw_path in paths:
+        pack_path = Path(raw_path)
+        if not pack_path.is_file():
+            msg = f"domain pack not found: {pack_path}"
+            raise ValueError(msg)
+        pack = _load_yaml_mapping_file(pack_path, "domain pack")
+        if not isinstance(pack, Mapping) or not isinstance(pack.get("domain_types"), Mapping):
+            msg = f"domain pack has no domain_types mapping: {pack_path}"
+            raise ValueError(msg)
+        for name, definition in pack["domain_types"].items():
+            if not isinstance(name, str):
+                msg = (
+                    f"domain pack {pack_path} has a non-string domain type name {name!r}: "
+                    "quote it so YAML does not read it as a boolean or number"
+                )
+                raise ValueError(msg)
+            if name in merged and merged[name] != definition:
+                msg = (
+                    f"domain type {name!r} is defined differently by {origin[name]} and {pack_path}"
+                )
+                raise ValueError(msg)
+            merged[name] = definition
+            origin.setdefault(name, pack_path)
+    return merged
+
+
 def _run_migrate(args: argparse.Namespace) -> int:
     src_path = Path(args.input_path)
     if not src_path.is_file():
         print(f"error: legacy spec not found: {src_path}", file=sys.stderr)
         return 1
-    raw = yaml.safe_load(src_path.read_text(encoding="utf-8"))
+    try:
+        raw = _load_yaml_mapping_file(src_path, "legacy spec")
+        domain_types = _load_domain_packs(args.domain_pack) if args.domain_pack else None
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     if not isinstance(raw, Mapping):
         print(f"error: legacy spec must decode to a mapping: {src_path}", file=sys.stderr)
         return 1
-    domain_types: Mapping[str, Any] | None = None
-    if args.domain_pack is not None:
-        pack_path = Path(args.domain_pack)
-        if not pack_path.is_file():
-            print(f"error: domain pack not found: {pack_path}", file=sys.stderr)
-            return 1
-        pack = yaml.safe_load(pack_path.read_text(encoding="utf-8"))
-        if not isinstance(pack, Mapping) or not isinstance(pack.get("domain_types"), Mapping):
-            print(f"error: domain pack has no domain_types mapping: {pack_path}", file=sys.stderr)
-            return 1
-        domain_types = pack["domain_types"]
     converted, diagnostics = convert_legacy_tablespec_with_report(raw, domain_types=domain_types)
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
