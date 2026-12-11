@@ -558,7 +558,7 @@ domain_types:
         "legacyTableSpec"
     ]["domainTypeDefinitions"]
     assert defs["mass_kg"]["valid_from"] == "2020-01-01"
-    assert defs["status_code"]["codes"] == {"1": "Active", "UNK": "Unknown", "false": "Negative"}
+    assert defs["status_code"]["codes"] == {"1": "Active", "UNK": "Unknown", "no": "Negative"}
 
 
 def test_domain_type_definitions_are_copied_not_aliased() -> None:
@@ -664,7 +664,7 @@ def test_diagnostic_paths_keep_raw_indices_across_unnamed_columns() -> None:
 
 
 def test_yaml_boolean_domain_type_is_reported_by_cli(tmp_path: Path) -> None:
-    spec = _YAML_SPEC.replace("domain_type: status_code", "domain_type: no")
+    spec = _YAML_SPEC.replace("domain_type: status_code", "domain_type: true")
     rc, out = _migrate(tmp_path, spec, ("pack.json", json.dumps({"domain_types": _DOMAIN_TYPES})))
     assert rc == 0
     written = json.loads(out.read_text(encoding="utf-8"))
@@ -679,7 +679,7 @@ def test_migrate_cli_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[s
         ((_YAML_SPEC, ("bad.yaml", "domain_types: [unclosed")), "not valid YAML/JSON"),
         ((_YAML_SPEC, ("list.yaml", "- a\n- b\n")), "no domain_types mapping"),
         ((_YAML_SPEC, ("empty.yaml", "")), "no domain_types mapping"),
-        ((_YAML_SPEC, ("bool.yaml", "domain_types:\n  no: {description: x}\n")), "non-string"),
+        ((_YAML_SPEC, ("bool.yaml", "domain_types:\n  true: {description: x}\n")), "non-string"),
         (("a: [unclosed", good_pack), "legacy spec is not valid YAML/JSON"),
     ]
     for (spec, pack), expected in cases:

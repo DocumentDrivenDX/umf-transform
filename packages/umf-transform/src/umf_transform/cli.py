@@ -16,6 +16,7 @@ import yaml
 
 from umf_quality.baseline import generate_baseline_suite
 from umf_quality.evaluator import TabularQualityExecutor
+from umf_quality.yaml12 import safe_load_yaml12
 from umf_transform.backbone import verify_manifest_digests
 from umf_transform.bootstrap import bootstrap_from_rows
 from umf_transform.compile import compile_documents
@@ -200,7 +201,7 @@ def _run_validate(args: argparse.Namespace) -> int:
 def _load_yaml_mapping_file(path: Path, what: str) -> Any:
     """Read a JSON/YAML file, raising ``ValueError`` with a CLI-ready message."""
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
+        return safe_load_yaml12(path.read_text(encoding="utf-8"))
     except (yaml.YAMLError, UnicodeDecodeError) as exc:
         msg = f"{what} is not valid YAML/JSON: {path}: {exc}"
         raise ValueError(msg) from exc
