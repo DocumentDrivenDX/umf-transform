@@ -407,7 +407,9 @@ def _make_df_class(module_name: str) -> type[Any]:
             rows: Sequence[Mapping[str, Any]],
             session: _MockSparkSession,
         ) -> None:
-            self._rows = [dict(r) for r in rows]
+            self._rows = [
+                r.asDict(recursive=True) if hasattr(r, "asDict") else dict(r) for r in rows
+            ]
             self._session = session
             self.columns = sorted({str(k) for r in self._rows for k in r})
 
