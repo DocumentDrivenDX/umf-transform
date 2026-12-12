@@ -224,6 +224,16 @@ def test_duckdb_doubled_quote_in_quoted_text_is_one_quote() -> None:
     assert rows == [(datetime.datetime(2026, 2, 1),)]
 
 
+def test_duckdb_doubled_quote_outside_quoted_text_is_one_quote() -> None:
+    sql = _cast_with_format("yyyy''MM")
+    assert sql == "TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y''%m')"
+    with duckdb.connect(config={"threads": 2}) as conn:
+        rows = conn.execute(
+            f"SELECT {sql} FROM (VALUES ('2026''02')) AS inputs(raw_value)"
+        ).fetchall()
+    assert rows == [(datetime.datetime(2026, 2, 1),)]
+
+
 def test_duckdb_percent_in_quoted_text_is_doubled() -> None:
     # A quoted ``%`` is literal text and reaches DuckDB doubled, where strptime
     # reads it back as one percent character between the surrounding tokens.

@@ -161,7 +161,8 @@ def _split_spark_format(fmt: str) -> list[tuple[bool, str]]:
     """Split a Spark pattern into ``(is_quoted_literal, text)`` chunks.
 
     A quoted span ends at the next single quote unless it is doubled, in which
-    case it contributes one literal quote character and scanning continues.
+    case it contributes one literal quote character and scanning continues. An
+    empty span therefore stands for the escaped quote character ``''``.
     """
     parts: list[tuple[bool, str]] = []
     idx = 0
@@ -193,7 +194,8 @@ def _split_spark_format(fmt: str) -> list[tuple[bool, str]]:
                 "every opening quote needs a closing quote"
             )
             raise ValueError(msg)
-        parts.append((True, fmt[idx + 1 : cursor - 1].replace("''", "'")))
+        span = fmt[idx + 1 : cursor - 1].replace("''", "'")
+        parts.append((True, span or "'"))
         idx = cursor
 
     return parts
