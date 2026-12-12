@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import importlib
 import json
-import re
-from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from umf_quality import (
@@ -20,144 +17,8 @@ from umf_quality import (
     export_gx_suite,
     generate_baseline_suite,
     import_gx_suite,
-    is_connect_dataframe,
     profile_to_expectations,
-    select_spark_functions,
 )
-
-
-class _FakeColumn:
-    """Minimal DataFrame column expression for JVM-free Spark API tests."""
-
-    def __init__(self, getter: Callable[[Mapping[str, Any]], Any]) -> None:
-        self._getter = getter
-
-    def eval(self, row: Mapping[str, Any]) -> Any:
-        return self._getter(row)
-
-    def isNull(self) -> _FakeColumn:  # noqa: N802
-        return _FakeColumn(lambda r: self._getter(r) is None)
-
-    def isNotNull(self) -> _FakeColumn:  # noqa: N802
-        return _FakeColumn(lambda r: self._getter(r) is not None)
-
-    def isin(self, values: Sequence[Any]) -> _FakeColumn:
-        allowed = set(values)
-        return _FakeColumn(lambda r: self._getter(r) in allowed)
-
-    def rlike(self, pattern: str) -> _FakeColumn:
-        compiled = re.compile(pattern)
-        return _FakeColumn(
-            lambda r: (v := self._getter(r)) is not None and compiled.search(str(v)) is not None
-        )
-
-    def __lt__(self, other: Any) -> _FakeColumn:
-        return _FakeColumn(lambda r: (v := self._getter(r)) is not None and v < other)
-
-    def __le__(self, other: Any) -> _FakeColumn:
-        return _FakeColumn(lambda r: (v := self._getter(r)) is not None and v <= other)
-
-    def __gt__(self, other: Any) -> _FakeColumn:
-        return _FakeColumn(lambda r: (v := self._getter(r)) is not None and v > other)
-
-    def __ge__(self, other: Any) -> _FakeColumn:
-        return _FakeColumn(lambda r: (v := self._getter(r)) is not None and v >= other)
-
-    def __invert__(self) -> _FakeColumn:
-        return _FakeColumn(lambda r: not bool(self._getter(r)))
-
-    def __or__(self, other: _FakeColumn) -> _FakeColumn:
-        return _FakeColumn(lambda r: bool(self._getter(r)) or bool(other.eval(r)))
-
-
-class _FakeAggExpr:
-    """Minimal aggregate expression supporting ``.alias(...)``."""
-
-    def __init__(self, kind: str, col: _FakeColumn, col_name: str, alias_name: str = "") -> None:
-        self.kind = kind
-        self.col = col
-        self.col_name = col_name
-        self.alias_name = alias_name or f"{kind}_{col_name}"
-
-    def alias(self, name: str) -> _FakeAggExpr:
-        return _FakeAggExpr(self.kind, self.col, self.col_name, name)
-
-    def compute(self, rows: list[dict[str, Any]]) -> Any:
-        values = [self.col.eval(row) for row in rows if self.col.eval(row) is not None]
-        if self.kind == "count":
-            return len(values)
-        if self.kind == "count_distinct":
-            return len(set(values))
-        if self.kind == "min":
-            return min(values) if values else None
-        if self.kind == "max":
-            return max(values) if values else None
-        msg = f"unsupported agg: {self.kind}"
-        raise ValueError(msg)
-
-
-class _FakeFunctions:
-    """Minimal Spark ``functions`` module replacement for in-memory testing."""
-
-    @staticmethod
-    def col(name: str) -> _FakeColumn:
-        return _FakeColumn(lambda r: r.get(name))
-
-    @staticmethod
-    def count(col_expr: _FakeColumn) -> _FakeAggExpr:
-        return _FakeAggExpr("count", col_expr, "col")
-
-    @staticmethod
-    def count_distinct(col_expr: _FakeColumn) -> _FakeAggExpr:
-        return _FakeAggExpr("count_distinct", col_expr, "col")
-
-    @staticmethod
-    def min(col_expr: _FakeColumn) -> _FakeAggExpr:
-        return _FakeAggExpr("min", col_expr, "col")
-
-    @staticmethod
-    def max(col_expr: _FakeColumn) -> _FakeAggExpr:
-        return _FakeAggExpr("max", col_expr, "col")
-
-
-class _FakeDataFrame:
-    """Lightweight in-memory DataFrame fake (columns, count, filter, select, agg, distinct)."""
-
-    def __init__(self, rows: Sequence[Mapping[str, Any]], columns: Sequence[str] | None = None):
-        self._rows = [dict(r) for r in rows]
-        if columns is not None:
-            self.columns = list(columns)
-        else:
-            self.columns = sorted({str(k) for r in self._rows for k in r})
-
-    def count(self) -> int:
-        return len(self._rows)
-
-    def filter(self, condition: _FakeColumn) -> _FakeDataFrame:
-        matched = [row for row in self._rows if bool(condition.eval(row))]
-        return _FakeDataFrame(matched, columns=self.columns)
-
-    def select(self, *cols: str) -> _FakeDataFrame:
-        selected_cols = [str(c) for c in cols]
-        projected = [{c: row.get(c) for c in selected_cols} for row in self._rows]
-        return _FakeDataFrame(projected, columns=selected_cols)
-
-    def distinct(self) -> _FakeDataFrame:
-        seen: list[dict[str, Any]] = []
-        seen_keys: set[tuple[tuple[str, Any], ...]] = set()
-        for row in self._rows:
-            key = tuple((c, row.get(c)) for c in self.columns)
-            if key not in seen_keys:
-                seen_keys.add(key)
-                seen.append(row)
-        return _FakeDataFrame(seen, columns=self.columns)
-
-    def agg(self, *exprs: _FakeAggExpr) -> _FakeDataFrame:
-        row = {expr.alias_name: expr.compute(self._rows) for expr in exprs}
-        return _FakeDataFrame([row], columns=[expr.alias_name for expr in exprs])
-
-    def collect(self) -> list[dict[str, Any]]:
-        return [dict(row) for row in self._rows]
 
 
 def _inventory_umf_document() -> dict[str, Any]:
@@ -288,37 +149,12 @@ def test_import_external_gx_suite_defaults() -> None:
     assert imported.expectations[0].source == "gx_import"
 
 
-def test_is_connect_dataframe_and_select_spark_functions(monkeypatch: Any) -> None:
-    classic_cls = type("ClassicDF", (), {"__module__": "pyspark.sql.dataframe"})
-    connect_cls = type("ConnectDF", (), {"__module__": "pyspark.sql.connect.dataframe"})
-
-    classic_df = classic_cls()
-    connect_df = connect_cls()
-
-    assert is_connect_dataframe(classic_df) is False
-    assert is_connect_dataframe(connect_df) is True
-
-    fake_mod = _FakeFunctions()
-    assert select_spark_functions(connect_df, functions_module=fake_mod) is fake_mod
-
-    imported_names: list[str] = []
-
-    def _fake_import(name: str) -> str:
-        imported_names.append(name)
-        return f"loaded:{name}"
-
-    monkeypatch.setattr(importlib, "import_module", _fake_import)
-    assert select_spark_functions(classic_df) == "loaded:pyspark.sql.functions"
-    assert select_spark_functions(connect_df) == "loaded:pyspark.sql.connect.functions"
-    assert imported_names == ["pyspark.sql.functions", "pyspark.sql.connect.functions"]
-
-
-def test_spark_native_executor_all_seven_expectations_pass_and_fail() -> None:
+def test_spark_native_executor_all_seven_expectations_pass_and_fail(spark_session: Any) -> None:
     suite = generate_baseline_suite(_inventory_umf_document(), context="ingested")
-    executor = SparkNativeQualityExecutor(functions_module=_FakeFunctions())
+    executor = SparkNativeQualityExecutor()
     assert isinstance(executor, QualityExecutor)
 
-    good_df = _FakeDataFrame([
+    good_df = spark_session.createDataFrame([
         {"sku": "SKU-101", "warehouse_zone": "east", "on_hand_qty": 25},
         {"sku": "SKU-102", "warehouse_zone": "west", "on_hand_qty": 120},
     ])
@@ -326,13 +162,12 @@ def test_spark_native_executor_all_seven_expectations_pass_and_fail() -> None:
     assert ok_res.passed is True
     assert ok_res.failed_results() == []
 
-    bad_df = _FakeDataFrame(
+    bad_df = spark_session.createDataFrame(
         [
             {"sku": "BAD-1", "warehouse_zone": "north", "on_hand_qty": -5},
             {"sku": "BAD-1", "warehouse_zone": "east", "on_hand_qty": 6000},
             {"sku": None, "warehouse_zone": "west", "on_hand_qty": 10},
         ],
-        columns=["sku", "warehouse_zone", "on_hand_qty"],
     )
     bad_suite = ExpectationSuite(
         name="all_seven_fail",
@@ -350,19 +185,22 @@ def test_spark_native_executor_all_seven_expectations_pass_and_fail() -> None:
     )
     fail_res = executor.evaluate(bad_suite, bad_df, stage=QualityStage.INGESTED)
     assert fail_res.passed is False
-    failed_types = {r.expectation.expectation_type for r in fail_res.failed_results()}
-    assert failed_types == {
-        "expect_column_to_exist",
-        "expect_column_values_to_not_be_null",
-        "expect_column_values_to_be_in_set",
-        "expect_column_values_to_be_between",
-        "expect_column_values_to_match_regex",
-        "expect_column_values_to_be_unique",
-        "expect_table_row_count_to_be_between",
+    counts = {
+        r.expectation.expectation_type: (r.evaluated_count, r.unexpected_count)
+        for r in fail_res.failed_results()
+    }
+    assert counts == {
+        "expect_column_to_exist": (3, 3),
+        "expect_column_values_to_not_be_null": (3, 1),
+        "expect_column_values_to_be_in_set": (3, 1),
+        "expect_column_values_to_be_between": (3, 2),
+        "expect_column_values_to_match_regex": (2, 2),
+        "expect_column_values_to_be_unique": (2, 1),
+        "expect_table_row_count_to_be_between": (3, 1),
     }
 
 
-def test_spark_native_executor_staged_filtering_and_fail_closed() -> None:
+def test_spark_native_executor_staged_filtering_and_fail_closed(spark_session: Any) -> None:
     suite = ExpectationSuite(
         name="staged_and_unknown",
         document_id="commerce.inventory",
@@ -381,8 +219,8 @@ def test_spark_native_executor_staged_filtering_and_fail_closed() -> None:
             ),
         ],
     )
-    df = _FakeDataFrame([{"sku": "SKU-001", "on_hand_qty": 0}])
-    executor = SparkNativeQualityExecutor(functions_module=_FakeFunctions())
+    df = spark_session.createDataFrame([{"sku": "SKU-001", "on_hand_qty": 0}])
+    executor = SparkNativeQualityExecutor()
 
     raw_res = executor.evaluate(suite, df, stage=QualityStage.RAW)
     assert raw_res.passed is True
@@ -396,7 +234,7 @@ def test_spark_native_executor_staged_filtering_and_fail_closed() -> None:
     assert "unsupported expectation" in unsupported.details["error"]
 
 
-def test_spark_native_profiler_and_profile_to_expectations() -> None:
+def test_spark_native_profiler_and_profile_to_expectations(spark_session: Any) -> None:
     rows = [
         {"sku": "SKU-101", "warehouse_zone": "east", "on_hand_qty": 10, "aisle": None},
         {"sku": "SKU-102", "warehouse_zone": "west", "on_hand_qty": 45, "aisle": "B2"},
@@ -406,17 +244,16 @@ def test_spark_native_profiler_and_profile_to_expectations() -> None:
     tabular = TabularQualityExecutor()
     row_profile = tabular.profile_rows(rows, table_name="inventory_items")
 
-    fake_df = _FakeDataFrame(rows, columns=["sku", "warehouse_zone", "on_hand_qty", "aisle"])
-    spark_profile = SparkNativeProfiler(functions_module=_FakeFunctions()).profile(
-        fake_df, table_name="inventory_items"
-    )
+    df = spark_session.createDataFrame(rows)
+    spark_profile = SparkNativeProfiler().profile(df, table_name="inventory_items")
     assert spark_profile.row_count == row_profile.row_count == 3
     assert spark_profile.columns["on_hand_qty"].min_value == 10
     assert spark_profile.columns["on_hand_qty"].max_value == 45
     assert spark_profile.columns["aisle"].null_count == 2
     assert spark_profile.columns["warehouse_zone"].distinct_count == 2
 
-    expectations = profile_to_expectations(row_profile)
+    expectations = profile_to_expectations(spark_profile)
+    assert expectations == profile_to_expectations(row_profile)
     by_type = {(e.expectation_type, e.column) for e in expectations}
     assert ("expect_column_values_to_not_be_null", "sku") in by_type
     assert ("expect_column_values_to_not_be_null", "aisle") not in by_type

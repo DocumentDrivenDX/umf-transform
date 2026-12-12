@@ -8,7 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import socket
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -34,130 +34,6 @@ from umf_transform.ingestion import (
     emit_source_read_plan,
     parse_ingestion_source,
 )
-
-
-class _FakeColumn:
-    def __init__(self, getter: Callable[[Mapping[str, Any]], Any]) -> None:
-        self._getter = getter
-
-    def eval(self, row: Mapping[str, Any]) -> Any:
-        return self._getter(row)
-
-    def isNull(self) -> _FakeColumn:  # noqa: N802
-        return _FakeColumn(lambda r: self._getter(r) is None)
-
-    def isNotNull(self) -> _FakeColumn:  # noqa: N802
-        return _FakeColumn(lambda r: self._getter(r) is not None)
-
-
-class _FakeAggExpr:
-    def __init__(self, kind: str, col: _FakeColumn, alias_name: str = "") -> None:
-        self.kind = kind
-        self.col = col
-        self.alias_name = alias_name or kind
-
-    def alias(self, name: str) -> _FakeAggExpr:
-        return _FakeAggExpr(self.kind, self.col, name)
-
-    def compute(self, rows: list[dict[str, Any]]) -> Any:
-        values = [self.col.eval(row) for row in rows if self.col.eval(row) is not None]
-        if self.kind == "count":
-            return len(values)
-        if self.kind == "count_distinct":
-            return len(set(values))
-        if self.kind == "min":
-            return min(values) if values else None
-        if self.kind == "max":
-            return max(values) if values else None
-        msg = f"unsupported agg: {self.kind}"
-        raise ValueError(msg)
-
-
-class _FakeFunctions:
-    @staticmethod
-    def col(name: str) -> _FakeColumn:
-        return _FakeColumn(lambda r: r.get(name))
-
-    @staticmethod
-    def count(col_expr: _FakeColumn) -> _FakeAggExpr:
-        return _FakeAggExpr("count", col_expr)
-
-    @staticmethod
-    def count_distinct(col_expr: _FakeColumn) -> _FakeAggExpr:
-        return _FakeAggExpr("count_distinct", col_expr)
-
-    @staticmethod
-    def min(col_expr: _FakeColumn) -> _FakeAggExpr:
-        return _FakeAggExpr("min", col_expr)
-
-    @staticmethod
-    def max(col_expr: _FakeColumn) -> _FakeAggExpr:
-        return _FakeAggExpr("max", col_expr)
-
-
-class _FakeDataType:
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def typeName(self) -> str:  # noqa: N802
-        return self._name
-
-
-class _FakeStructField:
-    def __init__(self, name: str, data_type: str, nullable: bool = True) -> None:
-        self.name = name
-        self.dataType = _FakeDataType(data_type)
-        self.nullable = nullable
-
-
-class _FakeStructType:
-    def __init__(self, fields: Sequence[_FakeStructField]) -> None:
-        self.fields = list(fields)
-
-
-class _FakeSparkDataFrame:
-    def __init__(
-        self,
-        rows: Sequence[Mapping[str, Any]],
-        fields: Sequence[_FakeStructField],
-    ) -> None:
-        self._rows = [dict(row) for row in rows]
-        self.schema = _FakeStructType(fields)
-        self.columns = [field.name for field in fields]
-
-    def count(self) -> int:
-        return len(self._rows)
-
-    def filter(self, condition: _FakeColumn) -> _FakeSparkDataFrame:
-        matched = [row for row in self._rows if bool(condition.eval(row))]
-        return _FakeSparkDataFrame(matched, self.schema.fields)
-
-    def select(self, *cols: str) -> _FakeSparkDataFrame:
-        selected = [str(c) for c in cols]
-        projected = [{c: row.get(c) for c in selected} for row in self._rows]
-        sub_fields = [f for f in self.schema.fields if f.name in selected]
-        return _FakeSparkDataFrame(projected, sub_fields)
-
-    def distinct(self) -> _FakeSparkDataFrame:
-        seen: list[dict[str, Any]] = []
-        seen_keys: set[tuple[tuple[str, Any], ...]] = set()
-        for row in self._rows:
-            key = tuple((c, row.get(c)) for c in self.columns)
-            if key not in seen_keys:
-                seen_keys.add(key)
-                seen.append(row)
-        return _FakeSparkDataFrame(seen, self.schema.fields)
-
-    def limit(self, count: int) -> _FakeSparkDataFrame:
-        return _FakeSparkDataFrame(self._rows[:count], self.schema.fields)
-
-    def agg(self, *exprs: _FakeAggExpr) -> _FakeSparkDataFrame:
-        row = {expr.alias_name: expr.compute(self._rows) for expr in exprs}
-        agg_fields = [_FakeStructField(expr.alias_name, "string") for expr in exprs]
-        return _FakeSparkDataFrame([row], agg_fields)
-
-    def collect(self) -> list[dict[str, Any]]:
-        return [dict(row) for row in self._rows]
 
 
 def _assert_contract_084_and_quality_conformance(doc: Mapping[str, Any]) -> None:
@@ -455,7 +331,7 @@ def test_bootstrap_from_duckdb_inspects_schema_and_compiles(tmp_path: Path) -> N
     assert result.stage_reports[0].row_count == 2
 
 
-def test_bootstrap_from_spark_df_duck_typed_without_jvm(tmp_path: Path) -> None:
+def test_bootstrap_from_spark_df(tmp_path: Path, spark_session: Any) -> None:
     rows = [
         {
             "warehouse_id": "WH-01",
@@ -476,17 +352,11 @@ def test_bootstrap_from_spark_df_duck_typed_without_jvm(tmp_path: Path) -> None:
             "note": "cold storage",
         },
     ]
-    df = _FakeSparkDataFrame(
-        rows,
-        [
-            _FakeStructField("warehouse_id", "string", nullable=False),
-            _FakeStructField("region", "string", nullable=False),
-            _FakeStructField("bay_count", "long", nullable=False),
-            _FakeStructField("utilization", "double", nullable=False),
-            _FakeStructField("active", "boolean", nullable=False),
-            _FakeStructField("opened_on", "date", nullable=False),
-            _FakeStructField("note", "string", nullable=True),
-        ],
+    df = spark_session.createDataFrame(
+        [tuple(row.values()) for row in rows],
+        "warehouse_id STRING NOT NULL, region STRING NOT NULL, bay_count BIGINT NOT NULL, "
+        "utilization DOUBLE NOT NULL, active BOOLEAN NOT NULL, opened_on DATE NOT NULL, "
+        "note STRING",
     )
 
     doc = bootstrap_from_spark_df(
@@ -494,7 +364,6 @@ def test_bootstrap_from_spark_df_duck_typed_without_jvm(tmp_path: Path) -> None:
         "warehouses",
         namespace="logistics",
         primary_key="warehouse_id",
-        functions_module=_FakeFunctions,
     )
     _assert_contract_084_and_quality_conformance(doc)
 
