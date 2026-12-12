@@ -104,9 +104,16 @@ def test_cross_join_may_omit_condition() -> None:
     assert " ON " not in sql
 
 
-def test_bare_yaml_on_key_is_refused_with_quoting_hint() -> None:
+def test_bare_yaml_on_key_is_read_as_a_string_key() -> None:
+    """YAML 1.2 loading keeps an unquoted ``on:`` as the string ``"on"``."""
+    spec = parse_transform_document(_YAML_DOC.format(on_key="on"))
+    assert spec.joins[0].on == "c.customer_id = o.customer_id"
+
+
+def test_boolean_on_key_in_a_mapping_is_refused_with_quoting_hint() -> None:
+    join = {"table": "orders", "alias": "o", True: "a = b"}
     with pytest.raises(ValueError, match='quote the key as "on"') as excinfo:
-        parse_transform_document(_YAML_DOC.format(on_key="on"))
+        parse_transform_document(_summary_doc(join))
     message = str(excinfo.value)
     assert "'commerce.order_summary'" in message
     assert "'orders'" in message
@@ -133,7 +140,7 @@ def test_cross_join_with_bare_yaml_on_key_is_refused() -> None:
     text = _YAML_DOC.format(on_key="on").replace(
         "alias: o", "alias: o\n            joinType: CROSS"
     )
-    with pytest.raises(ValueError, match='quote the key as "on"'):
+    with pytest.raises(ValueError, match="CROSS join and must not have an 'on'"):
         parse_transform_document(text)
 
 

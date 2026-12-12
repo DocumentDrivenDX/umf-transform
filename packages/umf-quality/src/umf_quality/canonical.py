@@ -7,9 +7,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from umf_quality.models import Expectation, QualityStage, Severity
+from umf_quality.yaml12 import safe_load_yaml12
 
 _LITERAL_KEYS = {
     "string": str,
@@ -31,9 +30,9 @@ def load_umf_document(source: Mapping[str, Any] | str | Path) -> dict[str, Any]:
         return dict(source)
     if isinstance(source, Path):
         raw_text = source.read_text(encoding="utf-8")
-        data = json.loads(raw_text) if source.suffix == ".json" else yaml.safe_load(raw_text)
+        data = json.loads(raw_text) if source.suffix == ".json" else safe_load_yaml12(raw_text)
     else:
-        data = yaml.safe_load(source)
+        data = safe_load_yaml12(source)
     if not isinstance(data, dict):
         msg = "UMF document must deserialize to a mapping"
         raise ValueError(msg)
