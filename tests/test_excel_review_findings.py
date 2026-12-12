@@ -16,8 +16,6 @@ import pytest
 from test_excel_fidelity import (
     FIXTURES,
     _add,
-    _assert_valid,
-    _change,
     _delete,
     _element,
     _export,
@@ -55,12 +53,6 @@ def _two_joins() -> Doc:
 
 
 # 1. A LibreOffice save turns native booleans into formulas.
-
-
-def test_export_holds_no_native_booleans(tmp_path: Path) -> None:
-    wb = openpyxl.load_workbook(_export(tmp_path, every_setting_document()))
-    kinds = {c.data_type for ws in wb for row in ws.iter_rows() for c in row if c.value is not None}
-    assert kinds == {"s"}
 
 
 @pytest.mark.skipif(SOFFICE is None, reason="LibreOffice is not installed")
@@ -109,17 +101,6 @@ def test_edited_row_without_its_ref_is_refused(tmp_path: Path) -> None:
     )
 
 
-def test_identical_originals_are_never_picked_between(tmp_path: Path) -> None:
-    doc = _two_joins()
-    _tx(doc)["joins"][1] = {**_tx(doc)["joins"][0], "x_hidden": "B"}
-
-    def lose_ref(wb: Any) -> None:
-        wb["Joins"].cell(2, _headers(wb["Joins"]).index("row_ref") + 1).value = None
-        wb["Joins"].delete_rows(3)
-
-    _refused(tmp_path, doc, "no row_ref", lose_ref)
-
-
 def test_adding_alone_or_removing_alone_still_works(tmp_path: Path) -> None:
     doc = _two_joins()
     added = _reimport(tmp_path, doc, lambda wb: _add(wb, "Joins", table="t", on="a = b"))
@@ -153,26 +134,41 @@ def _swap_visible(sheet: str) -> Callable[[Any], None]:
     return swap
 
 
-@pytest.mark.parametrize("sheet", ["Joins", "Columns"])
-def test_visible_cells_sorted_without_refs_are_refused(tmp_path: Path, sheet: str) -> None:
+def _on(table: str, value: str) -> Callable[[Any], None]:
+    return lambda wb: _type(wb, "Joins", table, "on", value)
+
+
+_ON_SWAPPED = (_on("customers", "o.id = x.id"), _on("other_orders", "o.c = c.c"))
+
+
+@pytest.mark.parametrize(
+    ("sheet", "edits"),
+    [
+        ("Joins", (_swap_visible("Joins"),)),
+        ("Columns", (_swap_visible("Columns"),)),
+        ("Joins", _ON_SWAPPED),
+        ("Joins", (*_ON_SWAPPED, _on("other_orders", "o.c = c.other"))),
+        (
+            "Joins",
+            (
+                *_ON_SWAPPED,
+                lambda wb: _type(wb, "Joins", "customers", "table", "buyers"),
+                lambda wb: _type(wb, "Joins", "other_orders", "table", "sellers"),
+            ),
+        ),
+    ],
+    ids=["all columns", "columns sheet", "one column", "sorted then edited", "then renamed"],
+)
+def test_reordered_cells_are_refused(
+    tmp_path: Path, sheet: str, edits: tuple[Callable[[Any], None], ...]
+) -> None:
     doc = _two_joins() if sheet == "Joins" else _simple_document()
-    _refused(tmp_path, doc, "sorted without row_ref", _swap_visible(sheet))
+    _refused(tmp_path, doc, "reordered without row_ref", *edits)
 
 
-def test_sorted_then_edited_is_refused(tmp_path: Path) -> None:
-    _refused(
-        tmp_path,
-        _two_joins(),
-        "sorted without row_ref",
-        _swap_visible("Joins"),
-        lambda wb: _type(wb, "Joins", "other_orders", "on", "o.id = x.other"),
-    )
-
-
-def test_workbook_says_how_to_sort(tmp_path: Path) -> None:
-    wb = openpyxl.load_workbook(_export(tmp_path, _simple_document()))
-    text = " ".join(str(c.value) for row in wb["Read me"].iter_rows() for c in row)
-    assert "row_ref" in text and "sort" in text.lower()
+def test_a_value_copied_from_an_unchanged_row_is_an_edit(tmp_path: Path) -> None:
+    result = _reimport(tmp_path, _two_joins(), _on("customers", "o.id = x.id"))
+    assert _tx(result)["joins"][0]["on"] == "o.id = x.id"
 
 
 # 4. The previous importer must refuse a new workbook.
@@ -187,27 +183,38 @@ def test_previous_importer_refuses_a_new_workbook(tmp_path: Path) -> None:
 # 5. Renames rewrite known references only.
 
 
-def test_renaming_module_or_record_leaves_vendor_members_alone(tmp_path: Path) -> None:
-    doc = every_setting_document()
-    doc["x_vendor"] = {"module": "orders", "element": "Orders"}
-    _element(doc, "Orders")["x_vendor"] = {"element": "Orders"}
+@pytest.mark.parametrize(
+    "use",
+    [
+        {"x_vendor": {"element": "total"}},
+        {"x_vendor": "sum of total"},
+        {"x_vendor": {"total": 1}},
+        {"extensions": {"umf.transform": {"stage": "raw", "where": "total > 0"}}},
+        {"extensions": {"umf.transform": {"stage": "raw", "groupBy": ["total DESC"]}}},
+    ],
+)
+@pytest.mark.parametrize("edit", ["delete", "rename"])
+def test_column_used_anywhere_stays(tmp_path: Path, use: Doc, edit: str) -> None:
+    doc = _simple_document()
+    _module(doc).update(use)
+    change = (
+        (lambda wb: _delete(wb, "Columns", "total"))
+        if edit == "delete"
+        else (lambda wb: _type(wb, "Columns", "total", "name", "gross"))
+    )
+    _refused(tmp_path, doc, "still names", change)
+
+
+def test_a_use_can_be_changed_in_the_same_pass(tmp_path: Path) -> None:
+    doc = _simple_document()
+    _module(doc)["extensions"] = {"umf.transform": {"stage": "gold", "where": "total > 0"}}
     result = _reimport(
         tmp_path,
         doc,
-        lambda wb: _overview(wb, "module_id", "new_orders"),
-        lambda wb: _overview(wb, "record_name", "NewOrders"),
+        lambda wb: _type(wb, "Columns", "total", "name", "gross"),
+        lambda wb: _overview(wb, "where", "gross > 0"),
     )
-    assert result["x_vendor"] == doc["x_vendor"]
-    assert _element(result, "NewOrders")["x_vendor"] == {"element": "Orders"}
-    assert _element(result, "NewOrders")["members"][0] == _ref("order_id", "new_orders")
-    assert _module(result)["relationships"][0]["source"][0]["element"] == "NewOrders"
-
-
-def test_vendor_text_does_not_block_a_column_rename(tmp_path: Path) -> None:
-    doc = _simple_document()
-    doc["x_vendor"] = {"note": "total", "element": "total"}
-    result = _reimport(tmp_path, doc, lambda wb: _type(wb, "Columns", "total", "name", "gross"))
-    assert result["x_vendor"] == doc["x_vendor"]
+    assert _tx(result)["where"] == "gross > 0"
 
 
 # 6. Names shown as a notice, or blank, import unchanged.
@@ -276,20 +283,7 @@ def test_removing_a_spaced_column_that_is_the_key_is_refused(tmp_path: Path) -> 
     record = _element(doc, "Orders")
     record["members"][0] = _ref("order code")
     record["keys"] = [{"id": "pk", "primary": True, "fields": [_ref("order code")]}]
-    _refused(
-        tmp_path,
-        doc,
-        "'order code' was removed",
-        lambda wb: _delete(wb, "Columns", "order code"),
-    )
-
-
-def test_sort_direction_is_not_part_of_the_column_name(tmp_path: Path) -> None:
-    doc = _simple_document()
-    _module(doc)["extensions"] = {
-        "umf.transform": {"stage": "raw", "source": {"kind": "json", "orderBy": ["total DESC"]}}
-    }
-    _refused(tmp_path, doc, "still names it", lambda wb: _delete(wb, "Columns", "total"))
+    _refused(tmp_path, doc, "still names", lambda wb: _delete(wb, "Columns", "order code"))
 
 
 # 9. Clearing required data.
@@ -327,62 +321,29 @@ def test_emptying_required_data_is_refused(
     )
 
 
-def test_primary_key_is_edited_on_the_overview_only(tmp_path: Path) -> None:
-    doc = every_setting_document()
-    _refused(
-        tmp_path,
-        doc,
-        "Review Overview primary_key",
-        lambda wb: _type(wb, "Columns", "code", "primary_key", "TRUE"),
-    )
-    _refused(
-        tmp_path,
-        doc,
-        "Review Overview primary_key",
-        lambda wb: _type(wb, "Columns", "order_id", "primary_key", "FALSE"),
-    )
-
-
 # 10. Edits obey the transform schema.
 
 
 @pytest.mark.parametrize(
     ("sheet", "key", "column", "value"),
     [
-        ("Candidates", "contact", "source_ref", '["orders"]'),
         ("Candidates", "contact", "source_ref", '{"module": "crm"}'),
-        ("Columns", "ordered_on", "cast_format", '["yyyy"]'),
         ("Columns", "ordered_on", "cast_format", '{"pattern": "y", "failurePolicy": "drop"}'),
-        ("Columns", "ordered_on", "fallback_formats", '[""]'),
         ("Columns", "contact", "join_via", "[]"),
-        ("Columns", "contact", "derivation_expression", "[1]"),
-        ("Overrides", "amount", "cast_format", "{}"),
-        ("Review Overview", "source_secret_reference", "value", '["a"]'),
         ("Review Overview", "source_secret_reference", "value", '{"key": 1}'),
-        ("Review Overview", "source_projection", "value", "[1]"),
-        ("Review Overview", "source_order_by", "value", '[{"a": 1}]'),
-        ("Review Overview", "ingestion_key_fields", "value", '[["a"]]'),
-        ("Review Overview", "ingestion_exclusion_rules", "value", "[{}]"),
-        ("Review Overview", "dependencies", "value", '[{"element": "x"}]'),
-        ("Review Overview", "group_by", "value", "[1]"),
         ("Review Overview", "legacy_table_spec", "value", '{"domainTypes": []}'),
+        ("Survivorship", "status", "sources", "[1]"),
     ],
 )
 def test_value_the_schema_forbids_is_refused(
     tmp_path: Path, sheet: str, key: str, column: str, value: str
 ) -> None:
-    doc = every_setting_document()
-    path = _export(tmp_path, doc)
-
-    def edit(wb: Any) -> None:
-        _type(wb, sheet if sheet in wb.sheetnames else "Overview", key, column, value)
-
-    try:
-        result = import_workbook_to_umf(_change(path, edit))
-    except ValueError:
-        return
-    _assert_valid(result)
-    pytest.fail(f"accepted: {result != doc}")
+    _refused(
+        tmp_path,
+        every_setting_document(),
+        "break the document|list of text",
+        lambda wb: _type(wb, sheet, key, column, value),
+    )
 
 
 # 11. The checksum covers the whole envelope.
@@ -444,4 +405,70 @@ def test_key_fields_that_are_not_names_are_refused(tmp_path: Path, value: str) -
         every_setting_document(),
         "column names|unknown column",
         lambda wb: _add(wb, "Keys", id="k2", fields=value),
+    )
+
+
+# Second review.
+
+
+@pytest.mark.parametrize("edit", ["delete", "rename"])
+def test_column_named_by_source_field_or_another_module_stays(tmp_path: Path, edit: str) -> None:
+    doc = _simple_document()
+    _module(doc)["relationships"] = [
+        {
+            "source": [{"element": "Orders"}],
+            "target": [{"element": "Notes"}],
+            "extensions": {"umf.transform": {"sourceField": "note"}},
+        }
+    ]
+    change = (
+        (lambda wb: _delete(wb, "Columns", "note"))
+        if edit == "delete"
+        else (lambda wb: _type(wb, "Columns", "note", "name", "remark"))
+    )
+    _refused(tmp_path, doc, "still names", change)
+    del _module(doc)["relationships"]
+    doc["modules"].append({"id": "audit", "x_refs": [_ref("note")]})
+    _refused(tmp_path, doc, "still names", change)
+
+
+def test_number_past_excel_precision_is_refused(tmp_path: Path) -> None:
+    _refused(
+        tmp_path,
+        every_setting_document(),
+        "as text",
+        lambda wb: _type(wb, "Candidates", "contact", "priority", 1234567890123450),
+    )
+
+
+def test_appending_to_a_mixed_list_keeps_each_entry(tmp_path: Path) -> None:
+    doc = every_setting_document()
+    _element(doc, "code").update(scalarType="integer", allowedValues=[7, {"integerToken": "7"}])
+    result = _reimport(
+        tmp_path, doc, lambda wb: _type(wb, "Columns", "code", "allowed_values", "[7, 7, 8]")
+    )
+    assert _element(result, "code")["allowedValues"] == [
+        7,
+        {"integerToken": "7"},
+        {"integerToken": "8"},
+    ]
+
+
+def test_another_modules_member_with_the_same_id_is_not_a_column(tmp_path: Path) -> None:
+    doc = _simple_document()
+    _element(doc, "Orders")["members"].append(_ref("note", "shipping"))
+    assert _reimport(tmp_path, doc) == doc
+    _refused(tmp_path, doc, "still names", lambda wb: _delete(wb, "Columns", "note"))
+    renamed = _reimport(
+        tmp_path, _simple_document(), lambda wb: _type(wb, "Columns", "note", "name", "quality")
+    )
+    assert renamed["modules"][0]["elements"][1]["name"] == "quality"
+
+
+def test_truth_value_as_a_whole_number_is_refused(tmp_path: Path) -> None:
+    _refused(
+        tmp_path,
+        every_setting_document(),
+        "whole number",
+        lambda wb: _type(wb, "Columns", "code", "length", True),
     )

@@ -91,8 +91,8 @@ The workbook stores the whole document in a hidden `Original` sheet, checksummed
 
 - **Which wins**: a changed cell wins over the original; an emptied cell removes the member; the `Original` sheet is not editable.
 - **Row identity**: the `row_ref` column alone ties a row to its item. Each review sheet is an Excel table so a sort carries it. Identity is never guessed from a row's contents.
-- **Refused, not guessed**: a row without `row_ref` while an original row is missing, a row that now names another row's item, renaming a column that has settings attached or is still named, removing a referenced column, emptying required data, a value of the wrong shape (`excel_shapes`), a formula, a number that may have been rounded, and a changed `Original` sheet or copied review sheet.
-- **Known references only** (`excel_refs`): renames and removals never search or rewrite unknown members.
+- **Refused, not guessed**: a row without `row_ref` while an original row is missing, changed cells that hold what other changed cells of their column held, a rename or removal while the old name or id appears anywhere else, emptying required data, a formula, a number that may have been rounded, and a changed `Original` sheet or copied review sheet.
+- **Schema**: the import checks the edited settings against the released transform schema shipped in the package (`excel_schema`), and refuses only problems the original did not have.
 - **Survives other programs**: every value is text, because LibreOffice saves native booleans as formulas.
 - **Older workbooks** are read by the previous importer, unchanged. New ones require a `Review Overview` sheet, so that importer refuses them.
 

@@ -13,12 +13,12 @@ from __future__ import annotations
 import base64
 import binascii
 import copy
-import datetime as dt
 import hashlib
 import json
 import re
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from umf_transform.adapter import parse_transform_document
@@ -29,22 +29,23 @@ from umf_transform.excel_cells import (
     INT,
     LIST,
     MARKER_PREFIX,
-    MAX_EXACT,
     OBJECT,
     TEXT,
+    TEXT_LIST,
     UNION,
     Kind,
     choice,
-    date_text,
-    exact_float,
+    delete_path,
+    get_path,
     is_empty,
-    number_text,
-    read_bool,
+    keep_each,
+    literal,
+    plain,
     safe_text,
+    set_path,
     unchanged,
 )
-from umf_transform.excel_refs import column_references, mention, points_at, reference_objects
-from umf_transform.excel_shapes import shape_problems
+from umf_transform.excel_schema import SCHEMA, document_problems
 
 FORMAT_VERSION = "3"
 WORKBOOK_MARKER = f"umf-transform-review:{FORMAT_VERSION}"
@@ -97,8 +98,8 @@ MODULE_SETTINGS: tuple[tuple[str, Kind, tuple[str, ...]], ...] = (
     ("materialization", TEXT, ("materialization",)),
     ("dependencies", LIST, ("dependencies",)),
     ("survivorship_strategy", TEXT, ("survivorship", "strategy")),
-    ("survivorship_partition_by", LIST, ("survivorship", "partitionBy")),
-    ("survivorship_order_by", LIST, ("survivorship", "orderBy")),
+    ("survivorship_partition_by", TEXT_LIST, ("survivorship", "partitionBy")),
+    ("survivorship_order_by", TEXT_LIST, ("survivorship", "orderBy")),
     ("legacy_table_spec", OBJECT, ("legacyTableSpec",)),
 )
 
@@ -143,7 +144,6 @@ SHEET_HEADERS: dict[str, tuple[str, ...]] = {
         "name",
         "scalar_type",
         "nullability",
-        "primary_key",
         "allowed_values",
         "range_min",
         "range_max",
@@ -159,30 +159,90 @@ SHEET_HEADERS: dict[str, tuple[str, ...]] = {
 }
 REVIEW_SHEETS = (SHEET_SETTINGS, *SHEET_HEADERS, SHEET_README, SHEET_ORIGINAL)
 
-# The cells that say which item a row is about. A row whose key cells now name a
-# different item than its row_ref was most likely sorted without that column.
-_KEY_CELLS: dict[str, tuple[str, ...]] = {
-    "Columns": ("name",),
-    "Quality": ("id",),
-    "Relationships": ("column", "references_table", "references_column"),
-    "Joins": ("table", "alias"),
-    "Overrides": ("name",),
-    "Candidates": ("column", "source_ref"),
-    "Survivorship": ("column",),
-    "Keys": ("id", "name", "fields"),
-}
-
 INSTRUCTIONS = (
     "Edit cells. A changed cell wins; an emptied cell removes the setting.",
     "Keep the row_ref column: it says which item a row is.",
     "Sort or filter with the buttons in a table header, or select whole rows. Sorting only "
-    "some columns can put hidden settings on the wrong row. The import refuses the cases it "
-    "can see, but not one that leaves every row's names in place.",
+    "some columns can put hidden settings on the wrong row. The import refuses a changed cell "
+    "that holds what another changed row held; make such a swap in two passes.",
     "To add a row, leave row_ref empty. To remove one, delete the whole row. Do not do both "
     "on one sheet in one pass: import, then export again.",
-    f"Change the primary key on {SHEET_SETTINGS} only.",
+    f"The primary key is on {SHEET_SETTINGS}.",
+    "A name or id that is still used anywhere else cannot be renamed or removed here; "
+    "change it in the document.",
     "Extra sheets are ignored. A copy of a review sheet is refused.",
 )
+
+
+# Sheets whose cells are members of one object: (header, kind, member).
+_ROW_SETTINGS: dict[str, tuple[tuple[str, Kind, str], ...]] = {
+    "Relationships": (
+        ("column", TEXT, "column"),
+        ("references_table", TEXT, "referencesTable"),
+        ("references_column", TEXT, "referencesColumn"),
+        ("cross_pipeline", BOOL, "crossPipeline"),
+    ),
+    "Joins": (
+        ("table", TEXT, "table"),
+        ("alias", TEXT, "alias"),
+        ("join_type", choice(_JOIN_TYPES), "joinType"),
+        ("on", TEXT, "on"),
+    ),
+    "Overrides": (
+        ("name", TEXT, "name"),
+        ("source_column", TEXT, "sourceColumn"),
+        ("expression", TEXT, "expression"),
+        ("cast_format", UNION, "castFormat"),
+        ("fallback_formats", LIST, "fallbackFormats"),
+    ),
+    "Candidates": (
+        ("source_ref", UNION, "sourceRef"),
+        ("priority", INT, "priority"),
+        ("condition", TEXT, "condition"),
+    ),
+    "Survivorship": (
+        ("column", TEXT, "column"),
+        ("sources", TEXT_LIST, "sources"),
+        ("default", TEXT, "default"),
+    ),
+    "Keys": (("id", TEXT, "id"), ("name", TEXT, "name")),
+    # For new rows; an existing expectation keeps its own spelling of the type.
+    "Quality": (
+        ("expectation_type", TEXT, "expectationType"),
+        ("id", TEXT, "id"),
+        ("kwargs", OBJECT, "kwargs"),
+        ("description", TEXT, "description"),
+        ("stage", choice(_QUALITY_STAGES), "stage"),
+        ("severity", choice(_SEVERITIES), "severity"),
+    ),
+}
+# The cells a new row needs; the same cells cannot be emptied.
+_REQUIRED: dict[str, tuple[str, ...]] = {
+    "Relationships": ("column", "references_table", "references_column"),
+    "Joins": ("table",),
+    "Overrides": ("name",),
+    "Candidates": ("column", "source_ref"),
+    "Survivorship": ("column",),
+    "Keys": ("fields",),
+    "Quality": ("expectation_type",),
+}
+# Members whose text is a vocabulary word or a free label, never a reference to a name.
+_NOT_REFERENCES = frozenset((
+    "umf",
+    "version",
+    "kind",
+    "scalarType",
+    "cardinality",
+    "nullability",
+    "stage",
+    "severity",
+    "mode",
+    "joinType",
+    "strategy",
+    "failurePolicy",
+    "namespace",
+    "tableName",
+))
 
 
 class _Remove:
@@ -190,40 +250,6 @@ class _Remove:
 
 
 REMOVE = _Remove()
-
-
-def _get(node: Any, path: tuple[str, ...]) -> Any:
-    for key in path:
-        if not isinstance(node, Mapping):
-            return None
-        node = node.get(key)
-    return node
-
-
-def _set(node: dict[str, Any], path: tuple[str, ...], value: Any) -> None:
-    for key in path[:-1]:
-        node = node.setdefault(key, {})
-        if not isinstance(node, dict):
-            msg = f"cannot set {'.'.join(path)}: {key!r} is not an object in the original"
-            raise ValueError(msg)
-    node[path[-1]] = value
-
-
-def _delete(node: dict[str, Any], path: tuple[str, ...]) -> None:
-    """Delete a member and the objects this leaves empty, keeping ``extensions``."""
-    chain = [node]
-    for key in path[:-1]:
-        child = chain[-1].get(key)
-        if not isinstance(child, dict):
-            return
-        chain.append(child)
-    if path[-1] not in chain[-1]:
-        return
-    del chain[-1][path[-1]]
-    for depth in range(len(path) - 1, 0, -1):
-        if chain[depth] or path[depth - 1] == "extensions":
-            break
-        del chain[depth - 1][path[depth - 1]]
 
 
 @dataclass
@@ -248,17 +274,26 @@ def _member(
     required: bool = False,
 ) -> Cell:
     """A cell bound to one member of ``node``; a required one cannot be emptied."""
-    value = _get(node, path)
+    value = get_path(node, path)
 
     def write(new: Any) -> None:
         if new is REMOVE:
             if required and value is not None:
                 _refuse_empty(new)
-            _delete(node, path)
+            delete_path(node, path)
         else:
-            _set(node, path, new)
+            set_path(node, path, new)
 
     return Cell(kind.show(default if value is None else value), kind, write)
+
+
+def _row_cells(title: str, item: dict[str, Any]) -> dict[str, Cell]:
+    cells = {}
+    for header, kind, key in _ROW_SETTINGS[title]:
+        # Foreign keys may spell their members with underscores.
+        key = header if header != key and header in item else key
+        cells[header] = _member(item, (key,), kind, required=header in _REQUIRED.get(title, ()))
+    return cells
 
 
 @dataclass
@@ -273,14 +308,14 @@ class ListRef:
         return id(self.node), self.path
 
     def items(self) -> list[Any]:
-        value = _get(self.node, self.path)
+        value = get_path(self.node, self.path)
         return value if isinstance(value, list) else []
 
     def replace(self, items: list[Any]) -> None:
         if items:
-            _set(self.node, self.path, items)
+            set_path(self.node, self.path, items)
         elif self.items():
-            _delete(self.node, self.path)
+            delete_path(self.node, self.path)
 
 
 @dataclass
@@ -291,415 +326,12 @@ class Row:
     owner: ListRef
 
 
-class _Document:
-    """One module of a document and its Overview cells."""
-
-    def __init__(self, doc: dict[str, Any], module_id: str) -> None:
-        self.doc = doc
-        self.module = next(m for m in doc["modules"] if m.get("id") == module_id)
-        elements = [e for e in self.module.get("elements") or [] if isinstance(e, dict)]
-        self.record = next((e for e in elements if e.get("kind") == "record"), None)
-        by_id = {str(e["id"]): e for e in elements if e.get("id")}
-        members = (self.record or {}).get("members") or []
-        fields = [by_id.get(str(m.get("element"))) for m in members if isinstance(m, Mapping)]
-        self.fields = [f for f in fields if f is not None and f.get("kind") == "field"]
-        if not self.fields:
-            self.fields = [e for e in elements if e.get("kind") == "field"]
-        self.layers = [n for n in (doc, self.module, self.record) if n is not None]
-
-    # -- helpers ---------------------------------------------------------
-
-    def holder(self, key: str) -> dict[str, Any]:
-        """The layer whose ``umf.transform`` setting ``key`` is in effect."""
-        for node in reversed(self.layers):
-            ext = _get(node, _TX_PATH)
-            if isinstance(ext, Mapping) and key in ext:
-                return node
-        return self.module
-
-    def list_of(self, key: str, *rest: str) -> ListRef:
-        return ListRef(self.holder(key), (*_TX_PATH, key, *rest))
-
-    def field_name(self, element: Mapping[str, Any]) -> str:
-        return str(element.get("name") or element.get("id"))
-
-    def field_named(self, name: str) -> dict[str, Any]:
-        for element in self.fields:
-            if self.field_name(element) == name:
-                return element
-        msg = f"unknown column {name!r}"
-        raise ValueError(msg)
-
-    def record_label(self) -> str:
-        node = self.record or self.module
-        return str(node.get("name") or node.get("id"))
-
-    def table_name(self) -> str:
-        ext = {}
-        for node in self.layers:
-            ext.update(_get(node, _TX_PATH) or {})
-        return str(
-            _get(ext, ("output", "tableName"))
-            or ext.get("tableName")
-            or self.record_label().lower()
-        )
-
-    def primary_key_entry(self) -> dict[str, Any] | None:
-        keys = [k for k in (self.record or {}).get("keys") or [] if isinstance(k, dict)]
-        return next((k for k in keys if k.get("primary")), keys[0] if keys else None)
-
-    def key_names(self, key: Mapping[str, Any]) -> list[str]:
-        by_id = {str(f.get("id")): f for f in self.fields}
-        names = []
-        for ref in key.get("fields") or []:
-            element = str(ref.get("element")) if isinstance(ref, Mapping) else str(ref)
-            found = by_id.get(element)
-            names.append(self.field_name(found) if found is not None else element)
-        return names
-
-    def key_refs(self, names: list[Any], old: Mapping[str, Any]) -> list[Any]:
-        if not all(isinstance(name, str) for name in names):
-            msg = "a key is a list of column names"
-            raise ValueError(msg)
-        previous = dict(zip(self.key_names(old), old.get("fields") or [], strict=False))
-        return [
-            previous.get(name)
-            or {"module": self.module["id"], "element": self.field_named(str(name))["id"]}
-            for name in names
-        ]
-
-    # -- Overview --------------------------------------------------------
-
-    def overview(self) -> dict[str, Cell]:
-        module = self.module
-        cells = {
-            "document_id": Cell(TEXT.show(self.doc.get("id")), TEXT, self._set_document_id),
-            "module_id": Cell(TEXT.show(module.get("id")), TEXT, self._set_module_id),
-            "namespace": _member(module, ("namespace",), TEXT),
-            "record_name": Cell(TEXT.show(self.record_label()), TEXT, self._set_record_name),
-            "table_name": _member(
-                self.holder("output"), (*_TX_PATH, "output", "tableName"), TEXT, self.table_name()
-            ),
-        }
-        primary = self.primary_key_entry()
-        names = self.key_names(primary) if primary else None
-        cells["primary_key"] = Cell(LIST.show(names), LIST, lambda _: None)
-        for name, kind, path in MODULE_SETTINGS:
-            default = "ingested" if name == "stage" else None
-            cells[name] = _member(self.holder(path[0]), (*_TX_PATH, *path), kind, default)
-        return cells
-
-    def _set_document_id(self, value: Any) -> None:
-        _refuse_empty(value)
-        self.doc["id"] = value
-
-    def _set_module_id(self, value: Any) -> None:
-        _refuse_empty(value)
-        if any(m.get("id") == value for m in self.doc["modules"]):
-            msg = f"there is already a module {value!r}"
-            raise ValueError(msg)
-        old = self.module["id"]
-        for _, reference in reference_objects(self.doc):
-            if reference.get("module") == old:
-                reference["module"] = value
-        self.module["id"] = value
-
-    def _set_record_name(self, value: Any) -> None:
-        _refuse_empty(value)
-        if self.record is None:
-            msg = "there is no record to rename"
-            raise ValueError(msg)
-        self._rename_element(self.record, value)
-
-    def _rename_element(self, element: dict[str, Any], name: str) -> None:
-        old_id = element.get("id")
-        follows = old_id == element.get("name", old_id)
-        element["name"] = name
-        if not follows or old_id == name:
-            return
-        if any(e.get("id") == name for e in self.module.get("elements") or [] if e is not element):
-            msg = f"{name!r} is already the id of another element"
-            raise ValueError(msg)
-        references = [
-            reference
-            for written_in, reference in reference_objects(self.doc)
-            if points_at(written_in, reference, self.module.get("id"), old_id)
-        ]
-        element["id"] = name
-        for reference in references:
-            reference["element"] = name
+def _name(element: Mapping[str, Any]) -> str:
+    return str(element.get("name") or element.get("id"))
 
 
-class Review(_Document):
-    """The editable views of one document. Writing a cell changes ``doc``."""
-
-    def column_cells(self, element: dict[str, Any]) -> dict[str, Cell]:
-        primary = self.primary_key_entry()
-        name = self.field_name(element)
-        cells = {
-            "name": Cell(TEXT.show(name), TEXT, lambda _: None),
-            "scalar_type": _member(element, ("scalarType",), TEXT, "string", required=True),
-            "nullability": _member(
-                element, ("nullability",), choice(_NULLABILITY), "absent-allowed", required=True
-            ),
-            # A view of the Overview primary_key: checked after the edits, not written.
-            "primary_key": Cell(
-                BOOL.show(bool(primary) and name in self.key_names(primary)), BOOL, lambda _: None
-            ),
-            "allowed_values": _allowed_cell(element),
-            "range_min": _range_cell(element, "min"),
-            "range_max": _range_cell(element, "max"),
-        }
-        for header, kind, path in COLUMN_SETTINGS:
-            cells[header] = _member(element, path, kind)
-        return cells
-
-    def _members_by_element(self) -> dict[str, Any]:
-        members = (self.record or {}).get("members") or []
-        return {str(m.get("element")): m for m in members if isinstance(m, Mapping)}
-
-    def column_list(self) -> ListRef:
-        """The list whose order is the order of the columns."""
-        by_element = self._members_by_element()
-        if self.record is not None and all(str(f.get("id")) in by_element for f in self.fields):
-            if by_element:
-                return ListRef(self.record, ("members",))
-        return ListRef(self.module, ("elements",))
-
-    def columns(self) -> list[Row]:
-        owner = self.column_list()
-        items: list[Any] = self.fields
-        if owner.path == ("members",):
-            by_element = self._members_by_element()
-            items = [by_element[str(f["id"])] for f in self.fields]
-        return [
-            Row(f"col{n}", self.column_cells(element), item, owner)
-            for n, (element, item) in enumerate(zip(self.fields, items, strict=True), start=1)
-        ]
-
-    def quality(self) -> list[Row]:
-        rows: list[Row] = []
-        table = self.table_name()
-        for node in [*self.layers, *self.fields]:
-            column = self.field_name(node) if node.get("kind") == "field" else None
-            owner = ListRef(node, ("extensions", _DQ, "expectations"))
-            stage = _get(node, ("extensions", _DQ, "stage")) or "ingested"
-            for item in owner.items():
-                if not isinstance(item, dict):
-                    continue
-                type_key = next(
-                    (
-                        k
-                        for k in ("expectationType", "type", "expectation_type")
-                        if isinstance(item.get(k), str) and item[k]
-                    ),
-                    None,
-                )
-                if type_key is None:
-                    continue
-                shown_id = item.get("id") or f"{table}-exp-{len(rows) + 1:03d}"
-                kwargs = dict(item.get("kwargs") or {})
-                if column is not None:
-                    kwargs.setdefault("column", column)
-                cells = {
-                    "id": _member(item, ("id",), TEXT, shown_id),
-                    "expectation_type": _member(item, (type_key,), TEXT),
-                    "stage": _member(item, ("stage",), choice(_QUALITY_STAGES), stage),
-                    "severity": _member(item, ("severity",), choice(_SEVERITIES), "error"),
-                    "kwargs": _kwargs_cell(item, kwargs, column),
-                    "description": _member(item, ("description",), TEXT),
-                }
-                rows.append(Row(f"q{len(rows) + 1}", cells, item, owner))
-        return rows
-
-    def relationships(self) -> list[Row]:
-        rows: list[Row] = []
-        for node in [n for n in (self.module, self.record) if n is not None]:
-            owner = ListRef(node, (*_TX_PATH, "foreignKeys"))
-            for item in owner.items():
-                if not isinstance(item, dict):
-                    continue
-                table = "references_table" if "references_table" in item else "referencesTable"
-                column = "references_column" if "references_column" in item else "referencesColumn"
-                cells = {
-                    "column": _member(item, ("column",), TEXT),
-                    "references_table": _member(item, (table,), TEXT),
-                    "references_column": _member(item, (column,), TEXT),
-                    "cross_pipeline": _member(item, ("crossPipeline",), BOOL),
-                }
-                rows.append(Row(f"fk{len(rows) + 1}", cells, item, owner))
-        record_ids = {self.record.get("id"), self.record.get("name")} if self.record else set()
-        owner = ListRef(self.module, ("relationships",))
-        for item in owner.items():
-            sources, targets = _get(item, ("source",)), _get(item, ("target",))
-            if not sources or not targets:
-                continue
-            source, target = sources[0], targets[0]
-            if record_ids and source.get("element") not in record_ids:
-                continue
-            via_ext = "field" not in source and _get(item, (*_TX_PATH, "sourceField"))
-            column_cell = (
-                _member(item, (*_TX_PATH, "sourceField"), TEXT, required=True)
-                if via_ext
-                else _member(source, ("field",), TEXT, required=True)
-            )
-            cells = {
-                "column": column_cell,
-                "references_table": _member(
-                    target, ("table" if "table" in target else "element",), TEXT, required=True
-                ),
-                "references_column": _member(
-                    target, ("field",), TEXT, column_cell.shown, required=True
-                ),
-                "cross_pipeline": Cell(None, BOOL, _no_cross_pipeline),
-            }
-            rows.append(Row(f"rel{len(rows) + 1}", cells, item, owner))
-        return rows
-
-    def _simple_rows(
-        self, prefix: str, owner: ListRef, settings: tuple[tuple[str, Kind, str], ...]
-    ) -> list[Row]:
-        items = [item for item in owner.items() if isinstance(item, dict)]
-        return [
-            Row(
-                f"{prefix}{n}",
-                {header: _member(item, (key,), kind) for header, kind, key in settings},
-                item,
-                owner,
-            )
-            for n, item in enumerate(items, start=1)
-        ]
-
-    def joins(self) -> list[Row]:
-        return self._simple_rows("j", self.list_of("joins"), _JOIN_SETTINGS)
-
-    def overrides(self) -> list[Row]:
-        return self._simple_rows("o", self.list_of("columns"), _OVERRIDE_SETTINGS)
-
-    def survivorship(self) -> list[Row]:
-        return self._simple_rows("s", self.list_of("survivorship", "rules"), _RULE_SETTINGS)
-
-    def candidates(self) -> list[Row]:
-        rows: list[Row] = []
-        for element in self.fields:
-            owner = _candidate_list(element)
-            for item in owner.items():
-                if not isinstance(item, dict):
-                    continue
-                row = Row(f"c{len(rows) + 1}", {}, item, owner)
-                row.cells = {
-                    "column": Cell(
-                        TEXT.show(self.field_name(element)), TEXT, self._move_candidate(row)
-                    ),
-                    "source_ref": _member(item, ("sourceRef",), UNION),
-                    "priority": _member(item, ("priority",), INT),
-                    "condition": _member(item, ("condition",), TEXT),
-                }
-                rows.append(row)
-        return rows
-
-    def _move_candidate(self, row: Row) -> Callable[[Any], None]:
-        def write(value: Any) -> None:
-            _refuse_empty(value)
-            target = _candidate_list(self.field_named(value))
-            if target.key != row.owner.key:
-                row.owner.replace([i for i in row.owner.items() if i is not row.item])
-                target.replace([*target.items(), row.item])
-                row.owner = target
-
-        return write
-
-    def keys(self) -> list[Row]:
-        if self.record is None:
-            return []
-        owner = ListRef(self.record, ("keys",))
-        primary = self.primary_key_entry()
-        rows: list[Row] = []
-        for item in owner.items():
-            if not isinstance(item, dict) or item is primary:
-                continue
-            names = self.key_names(item)
-
-            def write(value: Any, item: dict[str, Any] = item) -> None:
-                _refuse_empty(value)
-                item["fields"] = self.key_refs(value, item)
-
-            cells = {
-                "id": _member(item, ("id",), TEXT),
-                "name": _member(item, ("name",), TEXT),
-                "fields": Cell(LIST.show(names), LIST, write),
-            }
-            rows.append(Row(f"k{len(rows) + 1}", cells, item, owner))
-        return rows
-
-    def tables(self) -> dict[str, list[Row]]:
-        return {
-            "Columns": self.columns(),
-            "Quality": self.quality(),
-            "Relationships": self.relationships(),
-            "Joins": self.joins(),
-            "Overrides": self.overrides(),
-            "Candidates": self.candidates(),
-            "Survivorship": self.survivorship(),
-            "Keys": self.keys(),
-        }
-
-
-_JOIN_SETTINGS = (
-    ("table", TEXT, "table"),
-    ("alias", TEXT, "alias"),
-    ("join_type", choice(_JOIN_TYPES), "joinType"),
-    ("on", TEXT, "on"),
-)
-_OVERRIDE_SETTINGS = (
-    ("name", TEXT, "name"),
-    ("source_column", TEXT, "sourceColumn"),
-    ("expression", TEXT, "expression"),
-    ("cast_format", UNION, "castFormat"),
-    ("fallback_formats", LIST, "fallbackFormats"),
-)
-_RULE_SETTINGS = (
-    ("column", TEXT, "column"),
-    ("sources", LIST, "sources"),
-    ("default", TEXT, "default"),
-)
-
-
-# For each sheet: the cells a new row needs, and the cells that become its members.
-_NEW_ROWS: dict[str, tuple[tuple[str, ...], tuple[tuple[str, Kind, str], ...]]] = {
-    "Joins": (("table",), _JOIN_SETTINGS),
-    "Overrides": (("name",), _OVERRIDE_SETTINGS),
-    "Survivorship": (("column",), _RULE_SETTINGS),
-    "Candidates": (
-        ("column", "source_ref"),
-        (
-            ("source_ref", UNION, "sourceRef"),
-            ("priority", INT, "priority"),
-            ("condition", TEXT, "condition"),
-        ),
-    ),
-    "Relationships": (
-        ("column", "references_table", "references_column"),
-        (
-            ("column", TEXT, "column"),
-            ("references_table", TEXT, "referencesTable"),
-            ("references_column", TEXT, "referencesColumn"),
-            ("cross_pipeline", BOOL, "crossPipeline"),
-        ),
-    ),
-    "Keys": (("fields",), (("id", TEXT, "id"), ("name", TEXT, "name"))),
-    "Quality": (
-        ("expectation_type",),
-        (
-            ("expectation_type", TEXT, "expectationType"),
-            ("id", TEXT, "id"),
-            ("kwargs", OBJECT, "kwargs"),
-            ("description", TEXT, "description"),
-            ("stage", choice(_QUALITY_STAGES), "stage"),
-            ("severity", choice(_SEVERITIES), "severity"),
-        ),
-    ),
-}
+def _candidate_list(element: dict[str, Any]) -> ListRef:
+    return ListRef(element, (*_TX_PATH, "derivation", "candidates"))
 
 
 def _no_cross_pipeline(_: Any) -> None:
@@ -707,11 +339,11 @@ def _no_cross_pipeline(_: Any) -> None:
     raise ValueError(msg)
 
 
-def _candidate_list(element: dict[str, Any]) -> ListRef:
-    return ListRef(element, (*_TX_PATH, "derivation", "candidates"))
+def _kwargs_cell(item: dict[str, Any], column: str | None) -> Cell:
+    shown = dict(item.get("kwargs") or {})
+    if column is not None:
+        shown.setdefault("column", column)
 
-
-def _kwargs_cell(item: dict[str, Any], shown: dict[str, Any], column: str | None) -> Cell:
     def write(value: Any) -> None:
         if value is REMOVE:
             item.pop("kwargs", None)
@@ -722,103 +354,9 @@ def _kwargs_cell(item: dict[str, Any], shown: dict[str, Any], column: str | None
                 value = {k: v for k, v in value.items() if k != "column"}
         item["kwargs"] = value
 
-    visible = shown if shown or "kwargs" in item else None
-    text = None if visible is None else safe_text(json.dumps(visible, ensure_ascii=False))
+    visible = shown or "kwargs" in item
+    text = safe_text(json.dumps(shown, ensure_ascii=False)) if visible else None
     return Cell(text, OBJECT, write)
-
-
-# -- literals ------------------------------------------------------------
-
-_WRAPPERS = (
-    "boolean",
-    "integerToken",
-    "decimalToken",
-    "floatToken",
-    "date",
-    "time",
-    "timestamp",
-    "uuid",
-    "string",
-)
-_WRAPPER_OF = {
-    "boolean": "boolean",
-    "integer": "integerToken",
-    "decimal": "decimalToken",
-    "float": "floatToken",
-    "date": "date",
-    "time": "time",
-    "timestamp": "timestamp",
-    "uuid": "uuid",
-}
-
-
-_PARSERS: dict[str, Callable[[str], object]] = {
-    "decimalToken": float,
-    "floatToken": float,
-    "date": dt.date.fromisoformat,
-    "time": dt.time.fromisoformat,
-    "timestamp": dt.datetime.fromisoformat,
-}
-
-
-def _plain(value: Any) -> Any:
-    """The value a reviewer sees for a UMF literal."""
-    if isinstance(value, Mapping) and len(value) == 1:
-        key, inner = next(iter(value.items()))
-        if key == "integerToken" and re.fullmatch(r"-?\d+", str(inner)):
-            return int(inner)
-        if key in _WRAPPERS:
-            return inner
-    return value
-
-
-def _cell_text(cell: Any, wrapper: str) -> str:
-    """The text of an edited cell, refusing numbers a spreadsheet may have rounded."""
-    if isinstance(cell, str):
-        return cell.strip()
-    if isinstance(cell, bool):
-        return "true" if cell else "false"
-    if isinstance(cell, dt.date | dt.time):
-        return date_text(cell)
-    if wrapper in {"integerToken", "floatToken"} and abs(cell) < MAX_EXACT:
-        return number_text(cell)
-    msg = (
-        f"the cell holds a number ({cell}), not text, so digits may have been rounded away; "
-        "format the cell as Text and type it again"
-    )
-    raise ValueError(msg)
-
-
-def _literal(cell: Any, scalar_type: str, old: Any) -> Any:
-    """Encode an edited value in the shape the column uses, without rounding it."""
-    wrapper = _WRAPPER_OF.get(scalar_type, "string")
-    text = _cell_text(cell, wrapper)
-    try:
-        if wrapper == "boolean":
-            value: Any = read_bool(cell)
-        elif wrapper == "integerToken":
-            value = str(int(text))
-        else:
-            _PARSERS.get(wrapper, str)(text)  # Refuse text of the wrong form; keep it as typed.
-            value = text
-    except ValueError as exc:
-        msg = f"invalid {scalar_type} value {text!r}"
-        raise ValueError(msg) from exc
-    if isinstance(old, int | float) and not isinstance(old, bool):
-        plain = _plain_number(text, wrapper, old)
-        if plain is not None:
-            return plain
-    return {wrapper: value}
-
-
-def _plain_number(text: str, wrapper: str, old: int | float) -> int | float | None:
-    """``text`` as the unwrapped number the original used, if one can hold it exactly."""
-    if wrapper == "integerToken" or (isinstance(old, int) and re.fullmatch(r"-?\d+", text)):
-        return int(text)
-    try:
-        return exact_float(text)
-    except ValueError:
-        return None
 
 
 def _scalar_type(element: Mapping[str, Any]) -> str:
@@ -827,44 +365,41 @@ def _scalar_type(element: Mapping[str, Any]) -> str:
 
 def _range_cell(element: dict[str, Any], bound: str) -> Cell:
     path = ("facets", "range", bound)
-    old = _get(element, path)
+    old = get_path(element, path)
     shown = None
     if old is not None:
-        plain = _plain(old)
+        value = plain(old)
         shown = safe_text(
-            json.dumps(plain) if isinstance(plain, bool | dict | list) else str(plain)
+            json.dumps(value) if isinstance(value, bool | dict | list) else str(value)
         )
 
     def write(cell: Any) -> None:
         if cell is REMOVE:
-            _delete(element, path)
+            delete_path(element, path)
         else:
-            _set(element, path, _literal(cell, _scalar_type(element), old))
+            set_path(element, path, literal(cell, _scalar_type(element), old))
 
     return Cell(shown, Kind(str, lambda cell: cell), write)
 
 
 def _allowed_cell(element: dict[str, Any]) -> Cell:
     old = element.get("allowedValues")
+    entries = [(plain(v), v) for v in old] if isinstance(old, list) else None
     shown = None
-    if isinstance(old, list):
-        shown = safe_text(json.dumps([_plain(v) for v in old], ensure_ascii=False))
+    if entries is not None:
+        shown = safe_text(json.dumps([value for value, _ in entries], ensure_ascii=False))
+
+    def new_entry(item: Any) -> Any:
+        if isinstance(item, dict):
+            return item
+        text = item if isinstance(item, str | bool) else repr(item)
+        return literal(text, _scalar_type(element), None)
 
     def write(value: Any) -> None:
         if value is REMOVE:
             element.pop("allowedValues", None)
-            return
-        known = {json.dumps(_plain(v), sort_keys=True): v for v in old or []}
-        element["allowedValues"] = [
-            known[json.dumps(item, sort_keys=True)]
-            if json.dumps(item, sort_keys=True) in known
-            else item
-            if isinstance(item, dict)
-            else _literal(
-                item if isinstance(item, str | bool) else repr(item), _scalar_type(element), None
-            )
-            for item in value
-        ]
+        else:
+            element["allowedValues"] = keep_each(entries or [], value, new_entry)
 
     return Cell(shown, LIST, write)
 
@@ -877,6 +412,381 @@ def _walk_objects(node: Any) -> Iterator[dict[str, Any]]:
     elif isinstance(node, list):
         for value in node:
             yield from _walk_objects(value)
+
+
+def _property_names(node: Any) -> Iterator[str]:
+    for found in _walk_objects(node):
+        yield from found.get("properties", {})
+
+
+# Member names of UMF and the transform schema; any other key may be a name.
+_MEMBER_NAMES = frozenset(_property_names(SCHEMA)) | {
+    "umf",
+    "id",
+    "name",
+    "kind",
+    "type",
+    "modules",
+    "elements",
+    "members",
+    "keys",
+    "fields",
+    "description",
+    "extensions",
+    "vocabularies",
+    _TX,
+    _DQ,
+}
+
+
+def _texts(node: Any, path: str) -> Iterator[tuple[str, str]]:
+    """Every string that could name something, as ``(where, text)``."""
+    if isinstance(node, str):
+        yield path, node
+    elif isinstance(node, list):
+        for item in node:
+            yield from _texts(item, f"{path}[]")
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key not in _MEMBER_NAMES:
+                yield path, str(key)
+            if key not in _NOT_REFERENCES:
+                yield from _texts(value, f"{path}.{key}" if path else str(key))
+
+
+class Review:
+    """The editable views of one module of a document. Writing a cell changes ``doc``."""
+
+    def __init__(self, doc: dict[str, Any], module_id: str) -> None:
+        self.doc = doc
+        self.module = next(m for m in doc["modules"] if m.get("id") == module_id)
+        elements = [e for e in self.module.get("elements") or [] if isinstance(e, dict)]
+        self.record = next((e for e in elements if e.get("kind") == "record"), None)
+        by_id = {str(e["id"]): e for e in elements if e.get("id")}
+        members = (self.record or {}).get("members") or []
+        fields = [by_id.get(str(m.get("element"))) for m in members if self._is_local(m)]
+        self.fields = [f for f in fields if f is not None and f.get("kind") == "field"]
+        if not self.fields:
+            self.fields = [e for e in elements if e.get("kind") == "field"]
+        self.layers = [n for n in (doc, self.module, self.record) if n is not None]
+        # Names and ids the edits gave up, as ``(word, what happened)``.
+        self.gone: list[tuple[str, str]] = []
+
+    # -- helpers ---------------------------------------------------------
+
+    def _is_local(self, reference: Any) -> bool:
+        """True for a reference into this module."""
+        if not isinstance(reference, Mapping):
+            return False
+        return reference.get("module", self.module["id"]) == self.module["id"]
+
+    def holder(self, key: str) -> dict[str, Any]:
+        """The layer whose ``umf.transform`` setting ``key`` is in effect."""
+        for node in reversed(self.layers):
+            ext = get_path(node, _TX_PATH)
+            if isinstance(ext, Mapping) and key in ext:
+                return node
+        return self.module
+
+    def list_of(self, key: str, *rest: str) -> ListRef:
+        return ListRef(self.holder(key), (*_TX_PATH, key, *rest))
+
+    def field_named(self, name: str) -> dict[str, Any]:
+        for element in self.fields:
+            if _name(element) == name:
+                return element
+        msg = f"unknown column {name!r}"
+        raise ValueError(msg)
+
+    def table_name(self) -> str:
+        ext: dict[str, Any] = {}
+        for node in self.layers:
+            ext.update(get_path(node, _TX_PATH) or {})
+        return str(
+            get_path(ext, ("output", "tableName"))
+            or ext.get("tableName")
+            or _name(self.record or self.module).lower()
+        )
+
+    def primary_key_entry(self) -> dict[str, Any] | None:
+        keys = [k for k in (self.record or {}).get("keys") or [] if isinstance(k, dict)]
+        return next((k for k in keys if k.get("primary")), keys[0] if keys else None)
+
+    def _key_names(self, key: Mapping[str, Any]) -> list[str]:
+        by_id = {str(f.get("id")): f for f in self.fields}
+        refs = key.get("fields") or []
+        ids = [str(r.get("element")) if isinstance(r, Mapping) else str(r) for r in refs]
+        return [_name(by_id[i]) if i in by_id else i for i in ids]
+
+    def key_refs(self, names: list[Any], old: Mapping[str, Any]) -> list[Any]:
+        if not all(isinstance(name, str) for name in names):
+            msg = "a key is a list of column names"
+            raise ValueError(msg)
+        kept = list(zip(self._key_names(old), old.get("fields") or [], strict=False))
+        return keep_each(
+            kept,
+            names,
+            lambda name: {"module": self.module["id"], "element": self.field_named(name)["id"]},
+        )
+
+    def refuse_still_named(self) -> None:
+        """Refuse a rename or removal while the old word is used anywhere else."""
+        if not self.gone:
+            return
+        texts = list(_texts({k: v for k, v in self.doc.items() if k != "id"}, ""))
+        for word, what in self.gone:
+            pattern = re.compile(rf"(?<!\w){re.escape(word)}(?!\w)")
+            where = next((path for path, text in texts if pattern.search(text)), None)
+            if where:
+                msg = (
+                    f"{what} {word!r}: {where} still names it; change that too, "
+                    "or make this change in the document"
+                )
+                raise ValueError(msg)
+
+    # -- Overview --------------------------------------------------------
+
+    def overview(self) -> dict[str, Cell]:
+        module = self.module
+        record = _name(self.record or module)
+        primary = self.primary_key_entry()
+        cells = {
+            "document_id": Cell(TEXT.show(self.doc.get("id")), TEXT, self._set_document_id),
+            "module_id": Cell(TEXT.show(module.get("id")), TEXT, self._set_module_id),
+            "namespace": _member(module, ("namespace",), TEXT),
+            "record_name": Cell(TEXT.show(record), TEXT, self._set_record_name),
+            "table_name": _member(
+                self.holder("output"), (*_TX_PATH, "output", "tableName"), TEXT, self.table_name()
+            ),
+            "primary_key": Cell(
+                LIST.show(self._key_names(primary) if primary else None),
+                LIST,
+                self._set_primary_key,
+            ),
+        }
+        for name, kind, path in MODULE_SETTINGS:
+            default = "ingested" if name == "stage" else None
+            cells[name] = _member(self.holder(path[0]), (*_TX_PATH, *path), kind, default)
+        return cells
+
+    def _set_document_id(self, value: Any) -> None:
+        _refuse_empty(value)
+        self.doc["id"] = value
+
+    def _own_references(self) -> list[dict[str, Any]]:
+        """The record's members and key fields: what a rename may rewrite."""
+        record = self.record or {}
+        lists = [
+            record.get("members"),
+            *(k.get("fields") for k in record.get("keys") or [] if isinstance(k, dict)),
+        ]
+        return [ref for refs in lists for ref in refs or [] if isinstance(ref, dict)]
+
+    def _set_module_id(self, value: Any) -> None:
+        _refuse_empty(value)
+        if any(m.get("id") == value for m in self.doc["modules"]):
+            msg = f"there is already a module {value!r}"
+            raise ValueError(msg)
+        old = self.module["id"]
+        for reference in self._own_references():
+            if reference.get("module") == old:
+                reference["module"] = value
+        self.module["id"] = value
+        self.gone.append((old, "cannot rename module"))
+
+    def _set_record_name(self, value: Any) -> None:
+        _refuse_empty(value)
+        if self.record is None:
+            msg = "there is no record to rename"
+            raise ValueError(msg)
+        self.rename(self.record, value)
+
+    def rename(self, element: dict[str, Any], name: Any) -> None:
+        """Rename an element; its id follows when it was the same as its name."""
+        if name is REMOVE:
+            msg = "a column needs a name"
+            raise ValueError(msg)
+        old, old_id = _name(element), element.get("id")
+        self.gone.append((old, "cannot rename"))
+        element["name"] = name
+        if old_id != old:
+            return
+        if any(e.get("id") == name for e in self.module.get("elements") or [] if e is not element):
+            msg = f"{name!r} is already the id of another element"
+            raise ValueError(msg)
+        element["id"] = name
+        for reference in self._own_references():
+            if self._is_local(reference) and reference.get("element") == old_id:
+                reference["element"] = name
+
+    def _set_primary_key(self, value: Any) -> None:
+        if self.record is None:
+            msg = "the module has no record to hold a primary key"
+            raise ValueError(msg)
+        entry = self.primary_key_entry()
+        keys = self.record.get("keys") or []
+        if value is REMOVE:
+            keys = [k for k in keys if k is not entry]
+            if keys:
+                msg = (
+                    "primary_key cannot be emptied: the next key would become the primary "
+                    "key. Name the key you want"
+                )
+                raise ValueError(msg)
+        elif entry is not None:
+            entry["fields"] = self.key_refs(value, entry)
+        else:
+            name = f"pk_{self.table_name()}"
+            fields = self.key_refs(value, {})
+            keys = [*keys, {"id": name, "name": name, "primary": True, "fields": fields}]
+        if keys:
+            self.record["keys"] = keys
+        else:
+            self.record.pop("keys", None)
+
+    # -- rows ------------------------------------------------------------
+
+    def column_cells(self, element: dict[str, Any]) -> dict[str, Cell]:
+        cells = {
+            "name": Cell(TEXT.show(_name(element)), TEXT, partial(self.rename, element)),
+            "scalar_type": _member(element, ("scalarType",), TEXT, "string", required=True),
+            "nullability": _member(
+                element, ("nullability",), choice(_NULLABILITY), "absent-allowed", required=True
+            ),
+            "allowed_values": _allowed_cell(element),
+            "range_min": _range_cell(element, "min"),
+            "range_max": _range_cell(element, "max"),
+        }
+        for header, kind, path in COLUMN_SETTINGS:
+            cells[header] = _member(element, path, kind)
+        return cells
+
+    def column_list(self) -> ListRef:
+        """The list whose order is the order of the columns."""
+        members = (self.record or {}).get("members") or []
+        listed = {str(m.get("element")) for m in members if self._is_local(m)}
+        if listed and all(str(f.get("id")) in listed for f in self.fields):
+            return ListRef(self.record, ("members",))  # type: ignore[arg-type]
+        return ListRef(self.module, ("elements",))
+
+    def _columns(self) -> list[Row]:
+        owner = self.column_list()
+        items: list[Any] = self.fields
+        if owner.path == ("members",):
+            by_id = {str(m.get("element")): m for m in owner.items() if self._is_local(m)}
+            items = [by_id[str(f["id"])] for f in self.fields]
+        return [
+            Row(f"col{n}", self.column_cells(element), item, owner)
+            for n, (element, item) in enumerate(zip(self.fields, items, strict=True), start=1)
+        ]
+
+    def _quality(self) -> list[Row]:
+        rows: list[Row] = []
+        table = self.table_name()
+        for node in [*self.layers, *self.fields]:
+            column = _name(node) if node.get("kind") == "field" else None
+            owner = ListRef(node, ("extensions", _DQ, "expectations"))
+            stage = get_path(node, ("extensions", _DQ, "stage")) or "ingested"
+            for item in owner.items():
+                if not isinstance(item, dict):
+                    continue
+                keys = ("expectationType", "type", "expectation_type")
+                type_key = next((k for k in keys if isinstance(item.get(k), str) and item[k]), None)
+                if type_key is None:
+                    continue
+                shown_id = item.get("id") or f"{table}-exp-{len(rows) + 1:03d}"
+                cells = {
+                    "id": _member(item, ("id",), TEXT, shown_id),
+                    "expectation_type": _member(item, (type_key,), TEXT, required=True),
+                    "stage": _member(item, ("stage",), choice(_QUALITY_STAGES), stage),
+                    "severity": _member(item, ("severity",), choice(_SEVERITIES), "error"),
+                    "kwargs": _kwargs_cell(item, column),
+                    "description": _member(item, ("description",), TEXT),
+                }
+                rows.append(Row(f"q{len(rows) + 1}", cells, item, owner))
+        return rows
+
+    def _listed(self, title: str, prefix: str, owners: list[ListRef]) -> list[Row]:
+        pairs = [(o, item) for o in owners for item in o.items() if isinstance(item, dict)]
+        return [
+            Row(f"{prefix}{n}", _row_cells(title, item), item, owner)
+            for n, (owner, item) in enumerate(pairs, start=1)
+        ]
+
+    def _relationships(self) -> list[Row]:
+        nodes = [n for n in (self.module, self.record) if n is not None]
+        rows = self._listed(
+            "Relationships", "fk", [ListRef(n, (*_TX_PATH, "foreignKeys")) for n in nodes]
+        )
+        record_ids = {self.record.get("id"), self.record.get("name")} if self.record else set()
+        owner = ListRef(self.module, ("relationships",))
+        number = 0
+        for item in owner.items():
+            sources, targets = get_path(item, ("source",)), get_path(item, ("target",))
+            if not sources or not targets:
+                continue
+            source, target = sources[0], targets[0]
+            if record_ids and source.get("element") not in record_ids:
+                continue
+            via_ext = "field" not in source and get_path(item, (*_TX_PATH, "sourceField"))
+            column_cell = (
+                _member(item, (*_TX_PATH, "sourceField"), TEXT, required=True)
+                if via_ext
+                else _member(source, ("field",), TEXT, required=True)
+            )
+            table = "table" if "table" in target else "element"
+            cells = {
+                "column": column_cell,
+                "references_table": _member(target, (table,), TEXT, required=True),
+                "references_column": _member(
+                    target, ("field",), TEXT, column_cell.shown, required=True
+                ),
+                "cross_pipeline": Cell(None, BOOL, _no_cross_pipeline),
+            }
+            number += 1
+            rows.append(Row(f"rel{number}", cells, item, owner))
+        return rows
+
+    def _candidates(self) -> list[Row]:
+        rows = self._listed("Candidates", "c", [_candidate_list(f) for f in self.fields])
+        for row in rows:
+            shown = TEXT.show(_name(row.owner.node))
+            row.cells["column"] = Cell(shown, TEXT, partial(self._move_candidate, row))
+        return rows
+
+    def _move_candidate(self, row: Row, value: Any) -> None:
+        _refuse_empty(value)
+        row.owner = _candidate_list(self.field_named(value))
+
+    def _keys(self) -> list[Row]:
+        if self.record is None:
+            return []
+        primary = self.primary_key_entry()
+        owner = ListRef(self.record, ("keys",))
+        rows = [r for r in self._listed("Keys", "k", [owner]) if r.item is not primary]
+        for number, row in enumerate(rows, start=1):
+
+            def write(value: Any, item: dict[str, Any] = row.item) -> None:
+                _refuse_empty(value)
+                item["fields"] = self.key_refs(value, item)
+
+            row.ref = f"k{number}"
+            row.cells["fields"] = Cell(LIST.show(self._key_names(row.item)), LIST, write)
+        return rows
+
+    def tables(self) -> dict[str, list[Row]]:
+        return {
+            "Columns": self._columns(),
+            "Quality": self._quality(),
+            "Relationships": self._relationships(),
+            "Joins": self._listed("Joins", "j", [self.list_of("joins")]),
+            "Overrides": self._listed("Overrides", "o", [self.list_of("columns")]),
+            "Candidates": self._candidates(),
+            "Survivorship": self._listed(
+                "Survivorship", "s", [self.list_of("survivorship", "rules")]
+            ),
+            "Keys": self._keys(),
+        }
 
 
 # -- export --------------------------------------------------------------
@@ -1029,74 +939,85 @@ def _apply(cell: Cell, value: Any, where: str) -> None:
         raise ValueError(msg) from exc
 
 
-def _arrange(items: list[Any], desired: list[Any], shown: set[int]) -> list[Any]:
-    """Put the listed items in sheet order, leaving items no sheet shows in place."""
-    moved = iter([item for item in desired if id(item) in shown])
-    result = [
-        next(moved) if id(item) in shown else item
-        for item in items
-        # New items are placed below, next to their neighbours in the sheet.
-        if id(item) in shown or not _holds(desired, item)
-    ]
-    for index, item in enumerate(desired):
-        if id(item) in shown:
-            continue
-        before = next((d for d in reversed(desired[:index]) if _holds(result, d)), None)
-        after = next((d for d in desired[index + 1 :] if _holds(result, d)), None)
-        if before is not None:
-            position = next(i for i, x in enumerate(result) if x is before) + 1
-        elif after is not None:
-            position = next(i for i, x in enumerate(result) if x is after)
-        else:
-            position = len(result)
-        result.insert(position, item)
+def _refuse_reordered(title: str, cells: list[tuple[str, Any, Any]]) -> None:
+    """Refuse changed cells holding what other changed rows of their column held.
+
+    ``cells`` is ``(header, shown, value)`` for every cell of one sheet. Such a
+    swap is what sorting without ``row_ref`` leaves, and the settings that have no
+    cell would then belong to the wrong rows.
+    """
+    changed: dict[str, list[tuple[Any, Any]]] = {}
+    for header, shown, value in cells:
+        if not unchanged(value, shown):
+            changed.setdefault(header, []).append((shown, value))
+    for header, pairs in changed.items():
+        for index, (_, value) in enumerate(pairs):
+            others = pairs[:index] + pairs[index + 1 :]
+            if any(not is_empty(shown) and unchanged(value, shown) for shown, _ in others):
+                msg = (
+                    f"{title}, {header}: changed cells hold what other rows held, so they look "
+                    f"reordered without {REF_COLUMN}. Move whole rows, make a swap in two "
+                    "passes, or change the document"
+                )
+                raise ValueError(msg)
+
+
+def _arrange(old: list[Any], desired: list[Any], shown: set[int]) -> list[Any]:
+    """``desired`` in sheet order, with the items no sheet shows kept where they were."""
+    result = list(desired)
+    anchor = -1
+    for item in old:
+        found = next((i for i, x in enumerate(result) if x is item), None)
+        if found is not None:
+            anchor = max(anchor, found)
+        elif id(item) not in shown:
+            anchor += 1
+            result.insert(anchor, item)
     return result
-
-
-def _holds(items: list[Any], wanted: Any) -> bool:
-    return any(item is wanted for item in items)
-
-
-def _same(row: Row, values: Mapping[str, Any], headers: tuple[str, ...]) -> bool:
-    return all(unchanged(values[header], row.cells[header].shown) for header in headers)
-
-
-def _cross_row(title: str, row: Row, rows: list[Row], values: Mapping[str, Any]) -> Row | None:
-    """Another original row that this one now describes better than its own."""
-    for headers in (_KEY_CELLS[title], tuple(row.cells)):
-        if not _same(row, values, headers):
-            other = next((r for r in rows if r is not row and _same(r, values, headers)), None)
-            if other is not None:
-                return other
-    return None
 
 
 class _Import:
     def __init__(self, wb: Any) -> None:
         self.wb = wb
-        _refuse_copied_sheets(wb)
         self.original, self.module_id = _read_original(wb)
+        _refuse_copied_sheets(wb)
         self.doc = copy.deepcopy(self.original)
         self.review = Review(self.doc, self.module_id)
         self.tables = self.review.tables()
-        # Columns that existed, by element, and how the Columns sheet left them.
-        self.original_fields = list(self.review.fields)
-        self.renamed: list[tuple[dict[str, Any], str]] = []
-        self.removed: list[tuple[dict[str, Any], str]] = []
-        # Columns whose primary_key cell was edited: (element, flag, where).
-        self.flags: list[tuple[dict[str, Any], bool, str]] = []
         self.overview_cells = self.review.overview()
+        self.column_owner = self.review.column_list()
+        # The element of each Columns row, and the elements whose row is gone.
+        refs = (row.ref for row in self.tables["Columns"])
+        self.elements = dict(zip(refs, self.review.fields, strict=True))
+        self.removed: list[dict[str, Any]] = []
 
     def run(self) -> dict[str, Any]:
-        self._columns()
         overview = self._read_overview()
-        for title, rows in self.tables.items():
-            if title != "Columns":
-                self._table(title, rows)
+        matched = {title: self._match(title, rows) for title, rows in self.tables.items()}
+        _refuse_reordered(
+            SHEET_SETTINGS,
+            [("value", cell.shown, overview[f]) for f, cell in self.overview_cells.items()],
+        )
+        for title, found in matched.items():
+            _refuse_reordered(
+                title,
+                [
+                    (header, cell.shown, values[header])
+                    for _, values, row in found
+                    if row is not None
+                    for header, cell in row.cells.items()
+                ],
+            )
+        # Columns come first, so the other sheets see them under their new names.
+        claimed = {row.ref for _, _, row in matched["Columns"] if row is not None}
+        self.removed = [e for ref, e in self.elements.items() if ref not in claimed]
+        self._table("Columns", matched.pop("Columns"))
+        self._finish_columns()
+        for title, found in matched.items():
+            self._table(title, found)
         for field, cell in self.overview_cells.items():
             _apply(cell, overview[field], f"{SHEET_SETTINGS}, {field}")
-        self._primary_key(overview["primary_key"])
-        self._check_columns()
+        self.review.refuse_still_named()
         self._declare_vocabularies()
         self._check_result()
         return self.doc
@@ -1119,7 +1040,7 @@ class _Import:
         return values
 
     def _match(self, title: str, rows: list[Row]) -> list[tuple[int, dict[str, Any], Row | None]]:
-        """Pair each sheet row with the original row it came from, if any."""
+        """Pair each sheet row with the original row it came from, never guessing."""
         by_ref = {row.ref: row for row in rows}
         seen: set[str] = set()
         matched = []
@@ -1131,78 +1052,77 @@ class _Import:
                     f"empty the {REF_COLUMN} cell of a copied row to add it as a new one"
                 )
                 raise ValueError(msg)
-            if ref:
-                seen.add(ref)
+            seen.add(ref)
             matched.append((number, values, by_ref.get(ref)))
-        self._check_identity(title, rows, matched)
+        missing = len(by_ref.keys() - seen)
+        unclaimed = next((number for number, _, row in matched if row is None), None)
+        if missing and unclaimed:
+            msg = (
+                f"{title} row {unclaimed}: this row has no {REF_COLUMN} while {missing} "
+                "original row(s) are missing, so it may be a new row or an edited one. "
+                f"Restore the {REF_COLUMN}, or remove and add in two passes"
+            )
+            raise ValueError(msg)
         return matched
 
-    def _check_identity(
-        self, title: str, rows: list[Row], matched: list[tuple[int, dict[str, Any], Row | None]]
-    ) -> None:
-        """Refuse the rows whose item cannot be told: never guess it."""
-        kept = {row.ref for _, _, row in matched if row is not None}
-        missing = len([row for row in rows if row.ref not in kept])
+    def _table(self, title: str, matched: list[tuple[int, dict[str, Any], Row | None]]) -> None:
+        """Apply one sheet: edit, add and remove items, and put them in sheet order."""
+        rows = self.tables[title]
+        before = [row.owner for row in rows]
+        kept: list[tuple[ListRef, Any]] = []
         for number, values, row in matched:
-            if row is None:
-                if missing:
-                    msg = (
-                        f"{title} row {number}: this row has no {REF_COLUMN} while {missing} "
-                        "original row(s) are missing, so it may be a new row or an edited one. "
-                        f"Restore the {REF_COLUMN}, or remove and add in two passes"
-                    )
-                    raise ValueError(msg)
-                continue
-            other = _cross_row(title, row, rows, values)
-            if other is not None:
-                msg = (
-                    f"{title} row {number}: the row has {REF_COLUMN} {row.ref!r} but now "
-                    f"describes {other.ref!r}; the cells were probably sorted without "
-                    f"{REF_COLUMN}. Sort whole rows, or export again"
-                )
-                raise ValueError(msg)
-
-    def _finish(self, rows: list[Row], kept: list[tuple[Row | None, ListRef, Any]]) -> None:
-        """Remove the rows that are gone and put the others in sheet order."""
-        survivors = {id(row) for row, _, _ in kept if row is not None}
-        for row in rows:
-            if id(row) not in survivors:
-                row.owner.replace([i for i in row.owner.items() if i is not row.item])
-        owners = {owner.key: owner for _, owner, _ in kept}
-        shown = {id(row.item) for row in rows}
-        for key, owner in owners.items():
-            desired = [item for _, o, item in kept if o.key == key]
-            owner.replace(_arrange(owner.items(), desired, shown))
-
-    def _table(self, title: str, rows: list[Row]) -> None:
-        kept: list[tuple[Row | None, ListRef, Any]] = []
-        for number, values, row in self._match(title, rows):
             where = f"{title} row {number}"
             if row is None:
                 try:
-                    owner, item = self._add_row(title, values, where)
+                    kept.append(self._add_row(title, values, where))
                 except ValueError as exc:
                     msg = str(exc) if str(exc).startswith(where) else f"{where}: {exc}"
                     raise ValueError(msg) from exc
-            else:
-                if any(row.owner.node is element for element, _ in self.removed):
-                    msg = f"{where}: its column was removed from Columns; remove this row too"
-                    raise ValueError(msg)
-                for header, cell in row.cells.items():
-                    _apply(cell, values[header], f"{where}, {header}")
-                owner, item = row.owner, row.item
-            kept.append((row, owner, item))
-        self._finish(rows, kept)
+                continue
+            if title != "Columns" and any(row.owner.node is e for e in self.removed):
+                msg = f"{where}: its column was removed from Columns; remove this row too"
+                raise ValueError(msg)
+            for header, cell in row.cells.items():
+                _apply(cell, values[header], f"{where}, {header}")
+            kept.append((row.owner, row.item))
+        shown = {id(row.item) for row in rows}
+        owners = {o.key: o for o in [*before, *(owner for owner, _ in kept)]}
+        for key, owner in owners.items():
+            desired = [item for o, item in kept if o.key == key]
+            owner.replace(_arrange(owner.items(), desired, shown))
+
+    def _finish_columns(self) -> None:
+        review = self.review
+        names = [_name(f) for f in review.fields if not any(f is e for e in self.removed)]
+        twice = next((n for n in names if names.count(n) > 1), None)
+        if twice is not None:
+            msg = f"Columns: the column name {twice!r} is used twice"
+            raise ValueError(msg)
+        for element in self.removed:
+            words = dict.fromkeys((_name(element), str(element.get("id"))))
+            review.gone += [(word, "removed column") for word in words]
+            ListRef(review.module, ("elements",)).replace([
+                e for e in review.module.get("elements") or [] if e is not element
+            ])
+            if review.record is not None and review.record.get("members"):
+                review.record["members"] = [
+                    m
+                    for m in review.record["members"]
+                    if not (review._is_local(m) and m.get("element") == element.get("id"))
+                ]
+        review.fields = [f for f in review.fields if not any(f is e for e in self.removed)]
 
     def _add_row(self, title: str, values: dict[str, Any], where: str) -> tuple[ListRef, Any]:
-        required, settings = _NEW_ROWS[title]
+        required = _REQUIRED.get(title, ("name",))
         empty = [h for h in required if is_empty(values[h])]
         if empty:
-            msg = f"{where}: a new row needs {', '.join(empty)}"
-            raise ValueError(msg)
+            msg = f"{where}: a {'column' if title == 'Columns' else 'new row'} needs "
+            raise ValueError(msg + ("a name" if title == "Columns" else ", ".join(empty)))
+        if title == "Columns":
+            return self._add_column(values, where)
         item: dict[str, Any] = {}
-        for header, kind, key in settings:
-            _apply(_member(item, (key,), kind), values[header], f"{where}, {header}")
+        for header, cell in _row_cells(title, item).items():
+            _apply(cell, values[header], f"{where}, {header}")
         owner = self._new_row_owner(title, values, item)
         owner.replace([*owner.items(), item])
         return owner, item
@@ -1213,9 +1133,8 @@ class _Import:
         if title == "Candidates":
             return _candidate_list(review.field_named(str(values["column"])))
         if title == "Quality":
-            item.setdefault("kwargs", {})
-            item.setdefault("stage", "ingested")
-            item.setdefault("severity", "error")
+            for member, default in (("kwargs", {}), ("stage", "ingested"), ("severity", "error")):
+                item.setdefault(member, default)
             item.setdefault("id", self._new_expectation_id())
             return ListRef(review.module, ("extensions", _DQ, "expectations"))
         if title == "Keys":
@@ -1233,77 +1152,15 @@ class _Import:
     def _new_expectation_id(self) -> str:
         used = {node.get("id") for node in _walk_objects(self.doc)}
         used.update(row.cells["id"].shown for row in self.tables["Quality"])
-        number = 1
-        while f"{self.review.table_name()}-exp-{number:03d}" in used:
+        table, number = self.review.table_name(), 1
+        while f"{table}-exp-{number:03d}" in used:
             number += 1
-        return f"{self.review.table_name()}-exp-{number:03d}"
+        return f"{table}-exp-{number:03d}"
 
-    # -- columns ---------------------------------------------------------
-
-    def _columns(self) -> None:
-        review = self.review
-        rows = self.tables["Columns"]
-        elements = dict(zip((r.ref for r in rows), self.original_fields, strict=True))
-        matched = self._match("Columns", rows)
-        claimed = {row.ref for _, _, row in matched if row is not None}
-        kept: list[tuple[Row | None, ListRef, Any]] = []
-        names: set[str] = set()
-        owner = review.column_list()
-        for number, values, row in matched:
-            where = f"Columns row {number}"
-            if row is None:
-                element, item = self._add_column(owner, values, where)
-            else:
-                element, item = elements[row.ref], row.item
-                self._edit_column(row, element, values, where)
-            current = review.field_name(element)
-            if current in names:
-                msg = f"{where}: the column name {current!r} is used twice"
-                raise ValueError(msg)
-            names.add(current)
-            kept.append((row, owner, item))
-        for row in rows:
-            if row.ref not in claimed:
-                self._remove_column(elements[row.ref])
-        self._finish(rows, kept)
-        gone = [element for element, _ in self.removed]
-        review.fields = [f for f in review.fields if not _holds(gone, f)]
-
-    def _edit_column(
-        self, row: Row, element: dict[str, Any], values: dict[str, Any], where: str
-    ) -> None:
-        def rename(value: Any) -> None:
-            if value is REMOVE:
-                msg = "a column needs a name"
-                raise ValueError(msg)
-            self._rename(element, value)
-
-        # The name comes first, so later cells see the column under its new name.
-        cells = {**row.cells, "name": replace(row.cells["name"], write=rename)}
-        for header, cell in cells.items():
-            _apply(cell, values[header], f"{where}, {header}")
-        if not unchanged(values["primary_key"], row.cells["primary_key"].shown):
-            self._flag(element, values["primary_key"], where)
-
-    def _flag(self, element: dict[str, Any], value: Any, where: str) -> None:
-        try:
-            flag = not is_empty(value) and BOOL.read(value)
-        except ValueError as exc:
-            msg = f"{where}, primary_key: {exc}"
-            raise ValueError(msg) from exc
-        self.flags.append((element, flag, where))
-
-    def _add_column(
-        self, owner: ListRef, values: dict[str, Any], where: str
-    ) -> tuple[dict[str, Any], Any]:
+    def _add_column(self, values: dict[str, Any], where: str) -> tuple[ListRef, Any]:
         review = self.review
         module = review.module
-        names: list[str] = []
-        _apply(Cell(None, TEXT, names.append), values["name"], f"{where}, name")
-        if not names:
-            msg = f"{where}: a column needs a name"
-            raise ValueError(msg)
-        name = names[0]
+        name = TEXT.read(values["name"])
         if any(e.get("id") == name for e in module.get("elements") or []):
             msg = f"{where}: {name!r} is already the id of another element"
             raise ValueError(msg)
@@ -1318,104 +1175,13 @@ class _Import:
         }
         for header, cell in review.column_cells(element).items():
             # An empty cell of a new row leaves the default in place.
-            if header not in {"name", "primary_key"} and not is_empty(values[header]):
+            if header != "name" and not is_empty(values[header]):
                 _apply(cell, values[header], f"{where}, {header}")
-        if not is_empty(values["primary_key"]):
-            self._flag(element, values["primary_key"], where)
         module.setdefault("elements", []).append(element)
         review.fields.append(element)
-        if owner.path == ("members",):
-            member = {"module": module["id"], "element": name}
-            review.record["members"].append(member)  # type: ignore[index]
-            return element, member
-        return element, element
-
-    def _remove_column(self, element: dict[str, Any]) -> None:
-        review = self.review
-        self.removed.append((element, review.field_name(element)))
-        elements = review.module.get("elements") or []
-        review.module["elements"] = [e for e in elements if e is not element]
-        if review.record is not None and review.record.get("members"):
-            review.record["members"] = [
-                m
-                for m in review.record["members"]
-                if not (isinstance(m, Mapping) and m.get("element") == element.get("id"))
-            ]
-
-    def _rename(self, element: dict[str, Any], name: str) -> None:
-        """Rename a column that has nothing attached to it; refuse otherwise."""
-        old = self.review.field_name(element)
-        attached = _attached(element, self.review)
-        if attached:
-            msg = (
-                f"cannot rename {old!r} to {name!r}; it has settings attached ({attached}), "
-                "and they may belong to the old column or the new one. Rename it in the "
-                "source document"
-            )
-            raise ValueError(msg)
-        self.renamed.append((element, old))
-        self.review._rename_element(element, name)
-
-    def _check_columns(self) -> None:
-        """Refuse edits that leave a setting naming a column that is gone."""
-        names = {self.review.field_name(f) for f in self.review.fields}
-        for _, old in self.renamed:
-            where = mention(self.review, old) if old not in names else None
-            if where:
-                msg = (
-                    f"cannot rename {old!r}: {where} still names it; change that too, "
-                    "or rename it in the source document"
-                )
-                raise ValueError(msg)
-        ids = {str(f.get("id")) for f in self.review.fields}
-        gone = {name for _, name in self.removed} | {str(e.get("id")) for e, _ in self.removed}
-        for label, name in column_references(self.review):
-            if name in gone - names - ids:
-                msg = f"column {name!r} was removed but {label} still names it"
-                raise ValueError(msg)
-
-    # -- primary key and checks -------------------------------------------
-
-    def _primary_key(self, value: Any) -> None:
-        review = self.review
-        if not unchanged(value, self.overview_cells["primary_key"].shown):
-            listed = [] if is_empty(value) else [str(n) for n in LIST.read(value)]
-            self._write_primary_key(listed)
-        entry = review.primary_key_entry()
-        names = review.key_names(entry) if entry else []
-        for element, flag, where in self.flags:
-            if flag != (review.field_name(element) in names):
-                msg = (
-                    f"{where}: the primary_key column only shows the key; change "
-                    f"{SHEET_SETTINGS} primary_key instead"
-                )
-                raise ValueError(msg)
-
-    def _write_primary_key(self, listed: list[str]) -> None:
-        review = self.review
-        if review.record is None:
-            msg = "the module has no record to hold a primary key"
-            raise ValueError(msg)
-        entry = review.primary_key_entry()
-        keys = review.record.get("keys") or []
-        if not listed:
-            keys = [k for k in keys if k is not entry]
-            if keys:
-                msg = (
-                    f"{SHEET_SETTINGS} primary_key cannot be emptied: the next key would "
-                    "become the primary key. Name the key you want"
-                )
-                raise ValueError(msg)
-        elif entry is not None:
-            entry["fields"] = review.key_refs(listed, entry)
-        else:
-            name = f"pk_{review.table_name()}"
-            fields = review.key_refs(listed, {})
-            keys = [*keys, {"id": name, "name": name, "primary": True, "fields": fields}]
-        if keys:
-            review.record["keys"] = keys
-        else:
-            review.record.pop("keys", None)
+        if self.column_owner.path != ("members",):
+            return self.column_owner, element
+        return self.column_owner, {"module": module["id"], "element": name}
 
     def _declare_vocabularies(self) -> None:
         def used(doc: Any) -> set[str]:
@@ -1431,61 +1197,19 @@ class _Import:
                 self.doc.setdefault("vocabularies", {}).setdefault(name, {"version": version})
 
     def _check_result(self) -> None:
-        problems = shape_problems(self.doc) - shape_problems(self.original)
+        problems = document_problems(self.doc) - document_problems(self.original)
         if problems:
             msg = f"the edits break the document: {'; '.join(sorted(problems))}"
             raise ValueError(msg)
-        module_id = self.review.module["id"]
         try:
             parse_transform_document(self.original, module_id=self.module_id)
         except (ValueError, TypeError, KeyError):
             return  # The original was already unreadable; nothing to compare with.
         try:
-            parse_transform_document(self.doc, module_id=module_id)
+            parse_transform_document(self.doc, module_id=self.review.module["id"])
         except (TypeError, KeyError) as exc:
             msg = f"the edited document cannot be read: {exc}"
             raise ValueError(msg) from exc
-
-
-def _attached(element: Mapping[str, Any], review: Review) -> str | None:
-    """Name what belongs to a column beyond the cells of its Columns row."""
-    shown = {
-        (): {
-            "id",
-            "name",
-            "kind",
-            "scalarType",
-            "cardinality",
-            "nullability",
-            "description",
-            "allowedValues",
-            "facets",
-            "extensions",
-        },
-        ("facets",): {"range", "length", "precision", "scale"},
-        ("facets", "range"): {"min", "max"},
-        ("facets", "length"): {"max"},
-        ("extensions",): {_TX, _DQ},
-        _TX_PATH: {"castFormat", "fallbackFormats", "derivation", "expression", "sourceColumn"},
-        (*_TX_PATH, "derivation"): {"expression", "joinVia", "survivorship"},
-        (*_TX_PATH, "derivation", "survivorship"): {"strategy", "orderBy", "priorityOrder"},
-        ("extensions", _DQ): {"contextualNullability"},
-    }
-    found = []
-    for path, known in shown.items():
-        node = _get(element, path) if path else element
-        if isinstance(node, Mapping):
-            found += [".".join((*path, str(k))) for k in node if k not in known]
-    if element.get("cardinality", "one") != "one":
-        found.append("cardinality")
-    own_record = (review.record or {}).get("members") or []
-    if any(
-        points_at(written_in, reference, review.module.get("id"), element.get("id"))
-        for written_in, reference in reference_objects(review.doc)
-        if not _holds(own_record, reference)
-    ):
-        found.append("a key, candidate, or relationship that refers to it")
-    return ", ".join(found) or None
 
 
 def import_review(wb: Any) -> dict[str, Any]:

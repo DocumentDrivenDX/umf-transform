@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright (c) 2026 Synaptiq
-"""How one UMF value is written to a review cell and read back from it.
+"""How one UMF value is written to a review cell and read back from it, and where.
 
 A kind has ``show`` (value to cell) and ``read`` (edited cell to value). ``read``
 never sees an unchanged or an empty cell: an unchanged cell leaves the original
@@ -13,15 +13,15 @@ import datetime as dt
 import hashlib
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
 MAX_CELL_CHARS = 32767
 MARKER_PREFIX = "[kept in workbook:"
-# Whole numbers from here on are not exact in a spreadsheet's numeric cell.
-MAX_EXACT = 2**53
+# A numeric cell keeps 15 significant digits.
+_DIGITS = 15
 
 # What a cell cannot hold exactly: XML-illegal characters, carriage returns (read
 # back as line feeds), ``_xHHHH_``, which Excel reads as a character escape, and
@@ -53,6 +53,53 @@ def safe_text(text: str) -> str:
         return text
     digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:12]
     return f"{MARKER_PREFIX} {reason}; {digest}]"
+
+
+def get_path(node: Any, path: tuple[str, ...]) -> Any:
+    for key in path:
+        if not isinstance(node, Mapping):
+            return None
+        node = node.get(key)
+    return node
+
+
+def set_path(node: dict[str, Any], path: tuple[str, ...], value: Any) -> None:
+    for key in path[:-1]:
+        node = node.setdefault(key, {})
+        if not isinstance(node, dict):
+            msg = f"cannot set {'.'.join(path)}: {key!r} is not an object in the original"
+            raise ValueError(msg)
+    node[path[-1]] = value
+
+
+def delete_path(node: dict[str, Any], path: tuple[str, ...]) -> None:
+    """Delete a member and the objects this leaves empty, keeping ``extensions``."""
+    chain = [node]
+    for key in path[:-1]:
+        child = chain[-1].get(key)
+        if not isinstance(child, dict):
+            return
+        chain.append(child)
+    if path[-1] not in chain[-1]:
+        return
+    del chain[-1][path[-1]]
+    for depth in range(len(path) - 1, 0, -1):
+        if chain[depth] or path[depth - 1] == "extensions":
+            break
+        del chain[depth - 1][path[depth - 1]]
+
+
+def keep_each(
+    old: Sequence[tuple[Any, Any]], values: Sequence[Any], make: Callable[[Any], Any]
+) -> list[Any]:
+    """Entries for ``values``: each old ``(shown, entry)`` pair is used once, as it was."""
+    pool = [(json.dumps(shown, sort_keys=True), entry) for shown, entry in old]
+    result = []
+    for value in values:
+        key = json.dumps(value, sort_keys=True)
+        found = next((i for i, (shown, _) in enumerate(pool) if shown == key), None)
+        result.append(make(value) if found is None else pool.pop(found)[1])
+    return result
 
 
 def is_empty(value: Any) -> bool:
@@ -168,12 +215,19 @@ def _show_bool(value: Any) -> str | None:
 BOOL = Kind(_show_bool, read_bool)
 
 
-def _read_int(cell: Any) -> int:
-    if isinstance(cell, int | float) and abs(cell) >= MAX_EXACT:
-        msg = f"the number {cell} may have been rounded; type it as text"
+def _number_cell_text(cell: int | float) -> str:
+    """The digits of a numeric cell, refused when Excel may have rounded them."""
+    digits = Decimal(repr(cell)).normalize().as_tuple().digits
+    if abs(cell) >= 10**_DIGITS or len(digits) > _DIGITS:
+        msg = f"the number {cell} may have been rounded; give it as text"
         raise ValueError(msg)
-    text = number_text(cell) if isinstance(cell, int | float) else str(cell).strip()
-    if isinstance(cell, bool) or not re.fullmatch(r"\d+", text):
+    return number_text(cell)
+
+
+def _read_int(cell: Any) -> int:
+    number = isinstance(cell, int | float) and not isinstance(cell, bool)
+    text = _number_cell_text(cell) if number else str(cell).strip()
+    if not re.fullmatch(r"\d+", text):
         msg = f"invalid value {cell!r}; expected a whole number, 0 or more"
         raise ValueError(msg)
     return int(text)
@@ -211,6 +265,18 @@ def _read_list(cell: Any) -> list[Any]:
 
 
 LIST = Kind(_show_list, _read_list)
+
+
+def _read_texts(cell: Any) -> list[str]:
+    items = _read_list(cell)
+    if not all(isinstance(item, str) for item in items):
+        msg = "expected a list of text"
+        raise ValueError(msg)
+    return items
+
+
+# For the lists the transform schema does not name.
+TEXT_LIST = Kind(_show_list, _read_texts)
 
 
 def _show_union(value: Any) -> str | None:
@@ -266,3 +332,85 @@ def _read_delimiter(cell: Any) -> str:
 
 
 DELIMITER = Kind(_show_delimiter, _read_delimiter, blank_is_value=True)
+
+
+# -- typed literals ------------------------------------------------------
+
+_WRAPPER_OF = {
+    "boolean": "boolean",
+    "integer": "integerToken",
+    "decimal": "decimalToken",
+    "float": "floatToken",
+    "date": "date",
+    "time": "time",
+    "timestamp": "timestamp",
+    "uuid": "uuid",
+}
+_WRAPPERS = (*_WRAPPER_OF.values(), "string")
+_PARSERS: dict[str, Callable[[str], object]] = {
+    "decimalToken": float,
+    "floatToken": float,
+    "date": dt.date.fromisoformat,
+    "time": dt.time.fromisoformat,
+    "timestamp": dt.datetime.fromisoformat,
+}
+
+
+def plain(value: Any) -> Any:
+    """The value a reviewer sees for a UMF literal."""
+    if isinstance(value, Mapping) and len(value) == 1:
+        key, inner = next(iter(value.items()))
+        if key == "integerToken" and re.fullmatch(r"-?\d+", str(inner)):
+            return int(inner)
+        if key in _WRAPPERS:
+            return inner
+    return value
+
+
+def _literal_text(cell: Any, wrapper: str) -> str:
+    """The text of an edited literal; a numeric cell only where no digit can be lost."""
+    if isinstance(cell, str):
+        return cell.strip()
+    if isinstance(cell, bool):
+        return "true" if cell else "false"
+    if isinstance(cell, dt.date | dt.time):
+        return date_text(cell)
+    if wrapper in {"integerToken", "floatToken"}:
+        return _number_cell_text(cell)
+    msg = (
+        f"the cell holds a number ({cell}), not text, so digits may have been rounded away; "
+        "format the cell as Text and type it again"
+    )
+    raise ValueError(msg)
+
+
+def literal(cell: Any, scalar_type: str, old: Any) -> Any:
+    """Encode an edited value in the shape the column uses, without rounding it."""
+    wrapper = _WRAPPER_OF.get(scalar_type, "string")
+    text = _literal_text(cell, wrapper)
+    try:
+        if wrapper == "boolean":
+            value: Any = read_bool(cell)
+        elif wrapper == "integerToken":
+            value = str(int(text))
+        else:
+            _PARSERS.get(wrapper, str)(text)  # Refuse text of the wrong form; keep it as typed.
+            value = text
+    except ValueError as exc:
+        msg = f"invalid {scalar_type} value {text!r}"
+        raise ValueError(msg) from exc
+    if isinstance(old, int | float) and not isinstance(old, bool):
+        number = _plain_number(text, wrapper, old)
+        if number is not None:
+            return number
+    return {wrapper: value}
+
+
+def _plain_number(text: str, wrapper: str, old: int | float) -> int | float | None:
+    """``text`` as the unwrapped number the original used, if one can hold it exactly."""
+    if wrapper == "integerToken" or (isinstance(old, int) and re.fullmatch(r"-?\d+", text)):
+        return int(text)
+    try:
+        return exact_float(text)
+    except ValueError:
+        return None

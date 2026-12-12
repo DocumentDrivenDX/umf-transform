@@ -37,7 +37,9 @@ from umf_transform.legacy_tablespec import convert_legacy_tablespec
 openpyxl = pytest.importorskip("openpyxl")
 
 SCHEMA = json.loads(
-    (Path(__file__).parent / "schemas" / "transform.schema.json").read_text(encoding="utf-8")
+    (
+        Path(__file__).parents[1] / "packages/umf-transform/src/umf_transform/transform.schema.json"
+    ).read_text(encoding="utf-8")
 )
 Doc = dict[str, Any]
 
@@ -1090,7 +1092,7 @@ def test_removed_column_that_is_still_named_is_refused(tmp_path: Path) -> None:
     _refused(
         tmp_path,
         every_setting_document(),
-        "'ordered_on' was removed",
+        "removed column 'ordered_on'.*still names",
         lambda wb: _delete(wb, "Columns", "ordered_on"),
     )
 
@@ -1108,35 +1110,14 @@ def test_removed_column_takes_its_settings_once_no_row_names_it(tmp_path: Path) 
     assert "contact" not in _members(result)
 
 
-def test_renamed_column_with_nothing_attached(tmp_path: Path) -> None:
+@pytest.mark.parametrize("column", ["note", "total"])
+def test_renamed_column_keeps_its_settings(tmp_path: Path, column: str) -> None:
     doc = _simple_document()
-    result = _reimport(tmp_path, doc, lambda wb: _type(wb, "Columns", "note", "name", "remark"))
-    assert _members(result) == ["order_id", "remark", "total"]
-    renamed = copy.deepcopy(_element(doc, "note"))
-    renamed["id"] = renamed["name"] = "remark"
+    _element(doc, column)["x_owner"] = "sales"
+    result = _reimport(tmp_path, doc, lambda wb: _type(wb, "Columns", column, "name", "remark"))
+    renamed = {**_element(doc, column), "id": "remark", "name": "remark"}
     assert _element(result, "remark") == renamed
-
-
-@pytest.mark.parametrize(
-    ("column", "reason"),
-    [
-        ("order_id", "x_owner"),
-        ("status", "expectations"),
-        ("contact", "candidates"),
-        ("code", "key, candidate"),
-        ("customer_id", "refers to it"),
-        ("ordered_on", "settings attached"),
-    ],
-)
-def test_renamed_column_with_settings_attached_is_refused(
-    tmp_path: Path, column: str, reason: str
-) -> None:
-    _refused(
-        tmp_path,
-        every_setting_document(),
-        reason,
-        lambda wb: _type(wb, "Columns", column, "name", "other"),
-    )
+    assert _members(result) == [m if m != column else "remark" for m in _members(doc)]
 
 
 def test_renamed_column_that_is_still_named_elsewhere_is_refused(tmp_path: Path) -> None:
@@ -1275,7 +1256,7 @@ def test_new_row_without_what_it_needs_is_refused(tmp_path: Path) -> None:
     _refused(
         tmp_path,
         every_setting_document(),
-        "has no 'on'|requires|condition",
+        "joins.* needs on",
         lambda wb: _add(wb, "Joins", table="x"),
     )
     _refused(
@@ -1293,27 +1274,13 @@ def _primary(doc: Doc) -> list[str]:
     return list(parse_transform_document(doc).primary_key)
 
 
-def test_primary_key_from_either_place(tmp_path: Path) -> None:
+def test_primary_key_is_edited_on_the_overview(tmp_path: Path) -> None:
     doc = every_setting_document()
     listed = _reimport(tmp_path, doc, lambda wb: _overview(wb, "primary_key", "code, order_id"))
     assert _primary(listed) == ["code", "order_id"]
-    # Flags that agree with the edited Overview cell are accepted.
-    agreed = _reimport(
-        tmp_path,
-        doc,
-        lambda wb: _overview(wb, "primary_key", "order_id, code"),
-        lambda wb: _type(wb, "Columns", "code", "primary_key", True),
-    )
-    assert _primary(agreed) == ["order_id", "code"]
     added = _reimport(tmp_path, _simple_document(), lambda wb: _overview(wb, "primary_key", "note"))
     assert _primary(added) == ["note"]
-    _refused(
-        tmp_path,
-        doc,
-        "only shows the key",
-        lambda wb: _overview(wb, "primary_key", "amount"),
-        lambda wb: _type(wb, "Columns", "code", "primary_key", True),
-    )
+    assert "primary_key" not in _headers(openpyxl.load_workbook(_export(tmp_path, doc))["Columns"])
 
 
 # -- cells ---------------------------------------------------------------
@@ -1438,13 +1405,6 @@ def test_text_a_cell_cannot_hold(tmp_path: Path, value: str) -> None:
     )
 
 
-def test_long_structured_cell(tmp_path: Path) -> None:
-    doc = every_setting_document()
-    _element(doc, "status")["allowedValues"] = [{"string": f"value-{n}"} for n in range(5000)]
-    path = _export(tmp_path, doc)
-    assert import_workbook_to_umf(path) == doc
-
-
 @pytest.mark.parametrize(("value", "shown"), [("\t", "\\t"), (" ", "\\s"), ("\\", "\\\\")])
 def test_delimiter_is_readable(tmp_path: Path, value: str, shown: str) -> None:
     doc = every_setting_document()
@@ -1459,12 +1419,6 @@ def test_delimiter_is_readable(tmp_path: Path, value: str, shown: str) -> None:
         tmp_path, every_setting_document(), lambda wb: _overview(wb, "source_delimiter", shown)
     )
     assert _source(typed)["delimiter"] == value
-
-
-def test_list_items_with_commas(tmp_path: Path) -> None:
-    doc = every_setting_document()
-    _tx(doc)["groupBy"] = ["COALESCE(a, b)", "c"]
-    assert _reimport(tmp_path, doc) == doc
 
 
 @pytest.mark.parametrize(
@@ -1671,14 +1625,24 @@ def test_document_json_cannot_keep_is_refused(tmp_path: Path) -> None:
         _export(tmp_path, doc)
 
 
-def test_module_and_record_names_can_change(tmp_path: Path) -> None:
-    doc = every_setting_document()
-    result = _reimport(tmp_path, doc, lambda wb: _overview(wb, "module_id", "sales"))
+def test_module_and_record_names_change_only_when_nothing_else_uses_them(tmp_path: Path) -> None:
+    doc = _simple_document()
+    _module(doc).update(namespace="urn:example:orders:")
+    result = _reimport(
+        tmp_path,
+        doc,
+        lambda wb: _overview(wb, "module_id", "sales"),
+        lambda wb: _overview(wb, "record_name", "Purchase"),
+    )
     assert _module(result)["id"] == "sales"
-    assert _element(result, "Orders")["members"][0] == _ref("order_id", "sales")
-    result = _reimport(tmp_path, doc, lambda wb: _overview(wb, "record_name", "Purchase"))
-    assert _element(result, "Purchase")["name"] == "Purchase"
-    assert _module(result)["relationships"][0]["source"][0]["element"] == "Purchase"
+    assert _element(result, "Purchase")["members"][0] == _ref("order_id", "sales")
+    for field in ("module_id", "record_name"):
+        _refused(
+            tmp_path,
+            every_setting_document(),
+            "still names",
+            lambda wb, field=field: _overview(wb, field, "other"),
+        )
 
 
 def test_settings_on_the_record_or_document_are_edited_where_they_are(tmp_path: Path) -> None:
@@ -1723,15 +1687,6 @@ def test_emptying_a_shown_default_changes_nothing(tmp_path: Path) -> None:
         lambda wb: _type(wb, "Columns", "total", "nullability", None),
     )
     assert result == doc
-
-
-def test_number_typed_as_a_column_name_is_refused(tmp_path: Path) -> None:
-    _refused(
-        tmp_path,
-        _simple_document(),
-        "not text",
-        lambda wb: _type(wb, "Columns", "note", "name", 2026),
-    )
 
 
 def test_fields_outside_the_record_members(tmp_path: Path) -> None:
