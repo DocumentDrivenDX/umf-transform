@@ -23,7 +23,7 @@ ddx:
 The UMF transformation and quality architecture splits specification ownership from runtime packaging:
 
 1. **Upstream specifications in `DocumentDrivenDX/umf`**:
-   - `umf.transform` `0.1.0` (`CONTRACT-084`, `spec/extensions/transform/`): declarative medallion pipeline vocabulary (source landing metadata, column casts/formats, derivations, survivorship, dependencies).
+   - `umf.transform` `0.2.0` (`CONTRACT-084`, `spec/extensions/transform/`): declarative medallion pipeline vocabulary (source landing metadata, column casts/formats, derivations, survivorship, dependencies).
    - `umf.quality` `0.1.0` (`CONTRACT-085`, `spec/extensions/quality/`): declarative data quality vocabulary (staged expectations, severities, generic `contextualNullability` maps, profiling hints).
    - `umf.tables` `0.1.0` (`CONTRACT-081`, `spec/extensions/tables/`): operational table lifecycle, native constraints, seeds, and command policies (kept independent of medallion batch transforms).
 2. **Two-wheel runtime workspace in `DocumentDrivenDX/umf-transform`**:

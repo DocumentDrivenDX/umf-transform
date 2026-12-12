@@ -272,7 +272,7 @@ def _assemble_umf_document(
         "umf": "0.10.0",
         "id": doc_id,
         "vocabularies": {
-            "umf.transform": {"version": "0.1.0"},
+            "umf.transform": {"version": "0.2.0"},
             "umf.quality": {"version": "0.1.0"},
         },
         "modules": [

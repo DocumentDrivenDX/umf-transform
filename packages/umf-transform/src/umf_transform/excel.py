@@ -782,7 +782,7 @@ def import_workbook_to_umf(workbook_path: str | Path) -> dict[str, Any]:
         "umf": "0.10.0",
         "id": meta["document_id"],
         "vocabularies": {
-            "umf.transform": {"version": "0.1.0"},
+            "umf.transform": {"version": "0.2.0"},
             "umf.quality": {"version": "0.1.0"},
         },
         "modules": [

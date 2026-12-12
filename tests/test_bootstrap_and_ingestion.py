@@ -162,7 +162,7 @@ class _FakeSparkDataFrame:
 
 def _assert_contract_084_and_quality_conformance(doc: Mapping[str, Any]) -> None:
     assert doc["umf"] == "0.10.0"
-    assert doc["vocabularies"]["umf.transform"]["version"] == "0.1.0"
+    assert doc["vocabularies"]["umf.transform"]["version"] == "0.2.0"
     assert doc["vocabularies"]["umf.quality"]["version"] == "0.1.0"
 
     module = doc["modules"][0]

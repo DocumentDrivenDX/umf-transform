@@ -168,7 +168,7 @@ def test_convert_legacy_tablespec_produces_canonical_umf_0_10_0() -> None:
 
     assert doc["umf"] == "0.10.0"
     assert doc["vocabularies"] == {
-        "umf.transform": {"version": "0.1.0"},
+        "umf.transform": {"version": "0.2.0"},
         "umf.quality": {"version": "0.1.0"},
     }
     assert "extensions" not in doc
