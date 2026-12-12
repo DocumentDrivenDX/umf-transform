@@ -12,7 +12,9 @@ This repository follows **Option 3 (Spec-in-UMF + One Multi-Package Runtime Work
 | Package | PyPI / Distribution | Import | Role |
 |---|---|---|---|
 | [`packages/umf-quality`](packages/umf-quality/README.md) | `umf-quality` | `umf_quality` | Baseline expectation generation, generic contextual nullability, staged tabular & Connect-safe Spark evaluation (`SparkNativeQualityExecutor`), JVM-free Spark-SQL profiling (`SparkNativeProfiler`), and GX JSON suite export/import. |
-| [`packages/umf-transform`](packages/umf-transform/README.md) | `umf-transform` | `umf_transform` | Target-agnostic pipeline IR, canonical UMF 0.10.0 adapter, sibling SQL, dbt, and Databricks LDP emitters, deterministic compile orchestrator, ADR-012 committed-artifact DuckDB backbone, legacy TableSpec v1.0 migrator, deterministic sample generator, and CLI. Depends on `umf-quality`. |
+| [`packages/umf-transform`](packages/umf-transform/README.md) | `umf-transform` | `umf_transform` | Target-agnostic pipeline IR, canonical UMF 0.10.0 adapter, sibling SQL, dbt, and Databricks LDP emitters, deterministic compile orchestrator, committed-artifact DuckDB backbone (`umf_transform.backbone`), legacy TableSpec v1.0 migrator, deterministic sample generator, and CLI. Depends on `umf-quality`. |
+
+The [What it does](packages/umf-transform/README.md#what-it-does) table lists every command and entry function with its input, output, and required engine; the [Limits](packages/umf-transform/README.md#limits) list states where support stops.
 
 ## Quickstart
 

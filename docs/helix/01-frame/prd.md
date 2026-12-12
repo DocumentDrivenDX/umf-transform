@@ -14,7 +14,7 @@ ddx:
 
 ## Summary
 
-`umf-transform` provides a cleanroom, domain-independent runtime workspace for compiling canonical **UMF 0.10.0** documents into deterministic medallion pipelines (SQL and dbt) alongside portable, Connect-safe data quality suites (`umf-quality`).
+`umf-transform` provides a cleanroom, domain-independent runtime workspace for compiling canonical **UMF 0.10.0** documents into deterministic medallion pipelines (SQL, dbt, and Databricks LDP) alongside portable, Connect-safe data quality suites (`umf-quality`).
 
 All schemas for `umf.transform` (`0.2.0`) and `umf.quality` (`0.1.0`) remain governed in `DocumentDrivenDX/umf`. This repository implements the pure-Python runtime, compiler IR, sibling emitters, quality evaluator, and deterministic artifact spine.
 
@@ -45,5 +45,7 @@ All schemas for `umf.transform` (`0.2.0`) and `umf.quality` (`0.1.0`) remain gov
 - **FR-2 (Generic contextual nullability)**: Resolve `contextualNullability` (`dict[str, bool]`) for any caller-supplied `context` string without hardcoding domain context names.
 - **FR-3 (Staged evaluation & profiling)**: Evaluate suites via a pluggable `QualityExecutor` protocol (`TabularQualityExecutor` in pure Python) with stage filtering (`raw`, `ingested`, `curated`, `any`) and produce `TableProfile` / `ColumnProfile` summaries.
 - **FR-4 (`umf-transform` IR & facts)**: Build validated acyclic `LogicalPlan` graphs (`NodeRole`, `LogicalEdge`, `PlanNode`, `topological_order()`, `fanout()`, `detect_cycle()`) and neutral `ColumnTest` / `ColumnContract` facts with zero emitter imports.
-- **FR-5 (Sibling emitters)**: Emit raw-to-ingested cast SQL (honoring `castFormat` and `fallbackFormats`) and curated/gold derivation & survivorship SQL (`COALESCE`, joins, dependencies), plus sibling dbt `dbt_project.yml`, `models/schema.yml`, and `models/<node_id>.sql`.
-- **FR-6 (Deterministic compile orchestrator)**: `compile_documents(documents, output_dir)` emits `sql/`, `dbt/`, `quality/`, and `manifest.json` with SHA-256 checksums, producing byte-identical outputs across repeated runs.
+- **FR-5 (Sibling emitters)**: Emit raw-to-ingested cast SQL (honoring `castFormat` and `fallbackFormats`) and curated/gold derivation & survivorship SQL (`COALESCE`, joins, dependencies), plus sibling dbt `dbt_project.yml`, `models/schema.yml`, and `models/<node_id>.sql`, and a Databricks Lakeflow Declarative Pipelines project (`pipeline.json` plus `ldp/sql/<node_id>.sql` with inline `CONSTRAINT` clauses derived from the node's quality suite).
+- **FR-6 (Deterministic compile orchestrator)**: `compile_documents(documents, output_dir)` emits `sql/`, `dbt/`, `ldp/`, native and GX JSON `quality/` suites, and `manifest.json` with SHA-256 checksums, producing byte-identical outputs across repeated runs.
+
+The remaining entry-point surface — committed-artifact execution over the DuckDB or Spark backbone, cross-engine conformance, legacy TableSpec migration, schema bootstrap, Excel review, deterministic sample generation, and typed ingestion source specs — is listed with its inputs, outputs, and required engines in the [What it does](../../../packages/umf-transform/README.md#what-it-does) table.
