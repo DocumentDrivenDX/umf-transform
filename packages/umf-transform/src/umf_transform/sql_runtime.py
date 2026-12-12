@@ -157,10 +157,68 @@ def _replace_zone_token(match: re.Match[str]) -> str:
     return replacement
 
 
-def _spark_format_to_strptime(fmt: str) -> str:
-    """Convert Spark/Java DateTimeFormatter pattern tokens into DuckDB ``strptime`` tokens."""
-    converted = _DATE_FORMAT_RE.sub(lambda m: _DATE_FORMAT_TOKENS[m.group(0)], fmt)
-    return _ZONE_FORMAT_RE.sub(_replace_zone_token, converted)
+def _split_spark_format(fmt: str) -> list[tuple[bool, str]]:
+    """Split a Spark pattern into ``(is_quoted_literal, text)`` chunks.
+
+    A quoted span ends at the next single quote unless it is doubled, in which
+    case it contributes one literal quote character and scanning continues.
+    """
+    parts: list[tuple[bool, str]] = []
+    idx = 0
+    length = len(fmt)
+
+    while idx < length:
+        if fmt[idx] != "'":
+            end = fmt.find("'", idx)
+            end = length if end == -1 else end
+            parts.append((False, fmt[idx:end]))
+            idx = end
+            continue
+
+        cursor = idx + 1
+        closed = False
+        while cursor < length:
+            if fmt[cursor] != "'":
+                cursor += 1
+                continue
+            if cursor + 1 < length and fmt[cursor + 1] == "'":
+                cursor += 2
+                continue
+            cursor += 1
+            closed = True
+            break
+        if not closed:
+            msg = (
+                f"unterminated quoted literal {fmt[idx + 1 :]!r} in datetime format; "
+                "every opening quote needs a closing quote"
+            )
+            raise ValueError(msg)
+        parts.append((True, fmt[idx + 1 : cursor - 1].replace("''", "'")))
+        idx = cursor
+
+    return parts
+
+
+def _spark_format_to_strptime(fmt: str) -> tuple[str, bool]:
+    """Convert Spark/Java DateTimeFormatter pattern tokens into DuckDB ``strptime`` tokens.
+
+    Text between single quotes is literal in Java patterns, so those spans are
+    copied verbatim (with ``%`` doubled for the DuckDB format reader) and never
+    translated or refused. Returns the DuckDB format together with whether any
+    unquoted zone letter appears outside them.
+    """
+    pieces: list[str] = []
+    has_zone = False
+
+    for is_quoted, text in _split_spark_format(fmt):
+        if is_quoted:
+            pieces.append(text.replace("%", "%%"))
+            continue
+        converted = _DATE_FORMAT_RE.sub(lambda m: _DATE_FORMAT_TOKENS[m.group(0)], text)
+        has_zone = has_zone or _ZONE_FORMAT_RE.search(converted) is not None
+        pieces.append(_ZONE_FORMAT_RE.sub(_replace_zone_token, converted))
+
+    return "".join(pieces), has_zone
 
 
 def _split_call_args(sql: str, open_paren_idx: int) -> tuple[list[str], int]:
@@ -203,22 +261,22 @@ def _adapt_temporal_call(fn_name: str, args: list[str]) -> str:
     raw_fmt = args[1].strip()
     if len(raw_fmt) >= 2 and raw_fmt[0] == "'" and raw_fmt[-1] == "'":
         inner = raw_fmt[1:-1].replace("''", "'")
-        if _ZONE_FORMAT_RE.search(inner) is not None:
-            # Zone-aware parse: strip Java literal quotes, normalize a trailing
-            # 'Z' offset (DuckDB %z rejects it), and render the parsed
-            # TIMESTAMP WITH TIME ZONE as a plain UTC timestamp so the result is
-            # independent of the DuckDB session time zone.
-            converted = _spark_format_to_strptime(inner).replace("'", "")
-            fmt_sql = f"'{converted}'"
-            value_expr = f"regexp_replace(CAST({expr} AS VARCHAR), 'Z$', '+00:00')"
-            parsed = f"TRY_STRPTIME({value_expr}, {fmt_sql})"
-            if is_date:
-                return f"CAST(timezone('UTC', {parsed}) AS DATE)"
-            return f"timezone('UTC', {parsed})"
-        converted = _spark_format_to_strptime(inner).replace("'", "''")
-        fmt_sql = f"'{converted}'"
-    else:
-        fmt_sql = adapt_sql_for_duckdb(raw_fmt)
+        converted, has_zone = _spark_format_to_strptime(inner)
+        literal_text = converted.replace("'", "''")
+        fmt_sql = f"'{literal_text}'"
+        if not has_zone:
+            parsed = f"TRY_STRPTIME(CAST({expr} AS VARCHAR), {fmt_sql})"
+            return f"CAST({parsed} AS DATE)" if is_date else parsed
+        # Zone-aware parse: normalize a trailing 'Z' offset (DuckDB %z rejects it),
+        # and render the parsed TIMESTAMP WITH TIME ZONE as a plain UTC timestamp so
+        # the result is independent of the DuckDB session time zone.
+        value_expr = f"regexp_replace(CAST({expr} AS VARCHAR), 'Z$', '+00:00')"
+        parsed = f"TRY_STRPTIME({value_expr}, {fmt_sql})"
+        if is_date:
+            return f"CAST(timezone('UTC', {parsed}) AS DATE)"
+        return f"timezone('UTC', {parsed})"
+
+    fmt_sql = adapt_sql_for_duckdb(raw_fmt)
 
     parsed = f"TRY_STRPTIME(CAST({expr} AS VARCHAR), {fmt_sql})"
     return f"CAST({parsed} AS DATE)" if is_date else parsed
