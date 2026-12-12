@@ -59,6 +59,8 @@ uv run umf-transform migrate-tablespec legacy_table.yaml --out canonical.umf.jso
 
 Bootstrap, Excel import, and TableSpec migration write `umf.transform` vocabulary `0.2.0`, which registers `legacyTableSpec` at module scope. The document marker remains `umf: "0.10.0"` and `umf.quality` remains `0.1.0`. [UMF v0.10.18 release](https://github.com/DocumentDrivenDX/umf/releases/tag/umf-v0.10.18).
 
+Documents that declare `umf.transform` 0.1.0 still compile, and new documents are written as 0.2.0.
+
 Evaluate a generated or declarative quality suite in pure Python (no Spark driver or warehouse connection required):
 
 ```python
