@@ -472,3 +472,27 @@ def test_truth_value_as_a_whole_number_is_refused(tmp_path: Path) -> None:
         "whole number",
         lambda wb: _type(wb, "Columns", "code", "length", True),
     )
+
+
+# Third review.
+
+
+def test_only_a_foreign_key_member_may_be_spelled_with_underscores(tmp_path: Path) -> None:
+    doc = _two_joins()
+    _tx(doc)["joins"][0]["join_type"] = "vendor-token"
+    result = _reimport(
+        tmp_path, doc, lambda wb: _type(wb, "Joins", "customers", "join_type", "INNER")
+    )
+    assert _tx(result)["joins"][0] == {**_tx(doc)["joins"][0], "joinType": "INNER"}
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_new_name_containing_the_old_one_is_not_a_use_of_it(tmp_path: Path, keyed: bool) -> None:
+    doc = _simple_document()
+    edits = [lambda wb: _type(wb, "Columns", "total", "name", "total-v2")]
+    if keyed:
+        edits.append(lambda wb: _overview(wb, "primary_key", "total-v2"))
+    result = _reimport(tmp_path, doc, *edits)
+    assert _element(result, "total-v2")["name"] == "total-v2"
+    renamed = _reimport(tmp_path, doc, lambda wb: _overview(wb, "module_id", "orders-v2"))
+    assert renamed["modules"][0]["id"] == "orders-v2"

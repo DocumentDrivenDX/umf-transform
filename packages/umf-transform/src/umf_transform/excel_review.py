@@ -47,7 +47,7 @@ from umf_transform.excel_cells import (
 )
 from umf_transform.excel_schema import SCHEMA, document_problems
 
-FORMAT_VERSION = "3"
+FORMAT_VERSION = "4"
 WORKBOOK_MARKER = f"umf-transform-review:{FORMAT_VERSION}"
 SHEET_ORIGINAL = "Original"
 # Earlier importers require "Overview", so they refuse this workbook.
@@ -216,6 +216,8 @@ _ROW_SETTINGS: dict[str, tuple[tuple[str, Kind, str], ...]] = {
         ("severity", choice(_SEVERITIES), "severity"),
     ),
 }
+# Members a foreign key may also spell with underscores, as their headers do.
+_UNDERSCORE_MEMBERS = ("references_table", "references_column")
 # The cells a new row needs; the same cells cannot be emptied.
 _REQUIRED: dict[str, tuple[str, ...]] = {
     "Relationships": ("column", "references_table", "references_column"),
@@ -290,8 +292,7 @@ def _member(
 def _row_cells(title: str, item: dict[str, Any]) -> dict[str, Cell]:
     cells = {}
     for header, kind, key in _ROW_SETTINGS[title]:
-        # Foreign keys may spell their members with underscores.
-        key = header if header != key and header in item else key
+        key = header if header in _UNDERSCORE_MEMBERS and header in item else key
         cells[header] = _member(item, (key,), kind, required=header in _REQUIRED.get(title, ()))
     return cells
 
@@ -439,19 +440,19 @@ _MEMBER_NAMES = frozenset(_property_names(SCHEMA)) | {
 }
 
 
-def _texts(node: Any, path: str) -> Iterator[tuple[str, str]]:
-    """Every string that could name something, as ``(where, text)``."""
+def _texts(node: Any, path: str, bindings: set[tuple[int, str]]) -> Iterator[tuple[str, str]]:
+    """Every string that could use a name, as ``(where, text)``, leaving out ``bindings``."""
     if isinstance(node, str):
         yield path, node
     elif isinstance(node, list):
         for item in node:
-            yield from _texts(item, f"{path}[]")
+            yield from _texts(item, f"{path}[]", bindings)
     elif isinstance(node, dict):
         for key, value in node.items():
             if key not in _MEMBER_NAMES:
                 yield path, str(key)
-            if key not in _NOT_REFERENCES:
-                yield from _texts(value, f"{path}.{key}" if path else str(key))
+            if key not in _NOT_REFERENCES and (id(node), key) not in bindings:
+                yield from _texts(value, f"{path}.{key}" if path else str(key), bindings)
 
 
 class Review:
@@ -529,11 +530,26 @@ class Review:
             lambda name: {"module": self.module["id"], "element": self.field_named(name)["id"]},
         )
 
+    def _bindings(self) -> set[tuple[int, str]]:
+        """This module's definitions and resolved references, as ``(object id, member)``.
+
+        They say what exists now, so none of them is a use of a name that is gone.
+        """
+        elements = [e for e in self.module.get("elements") or [] if isinstance(e, dict)]
+        ids = {str(e.get("id")) for e in elements}
+        found = {(id(self.module), "id")}
+        found |= {(id(e), member) for e in elements for member in ("id", "name")}
+        for reference in self._own_references():
+            if self._is_local(reference) and str(reference.get("element")) in ids:
+                found |= {(id(reference), "element"), (id(reference), "module")}
+        return found
+
     def refuse_still_named(self) -> None:
         """Refuse a rename or removal while the old word is used anywhere else."""
         if not self.gone:
             return
-        texts = list(_texts({k: v for k, v in self.doc.items() if k != "id"}, ""))
+        searched = {k: v for k, v in self.doc.items() if k != "id"}
+        texts = list(_texts(searched, "", self._bindings()))
         for word, what in self.gone:
             pattern = re.compile(rf"(?<!\w){re.escape(word)}(?!\w)")
             where = next((path for path, text in texts if pattern.search(text)), None)
