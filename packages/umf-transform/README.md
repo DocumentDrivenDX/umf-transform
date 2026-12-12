@@ -27,18 +27,21 @@ Target-agnostic medallion pipeline IR, canonical **UMF 0.10.0** adapter, sibling
 
 ## Excel review
 
-`export-excel` writes the sheets `Overview` (identifiers and module settings, one per row), `Columns`, `Quality`, `Relationships`, `Joins`, `Overrides`, `Candidates`, `Survivorship` and `Keys` (keys other than the primary one), plus a hidden `Original` sheet holding the document.
+`export-excel` writes `Review Overview` (identifiers and module settings, one per row), `Columns`, `Quality`, `Relationships`, `Joins`, `Overrides`, `Candidates`, `Survivorship`, `Keys` (keys other than the primary one), a `Read me` sheet of instructions, and a hidden `Original` sheet holding the document. Each review sheet is an Excel table, and every value is written as text, booleans included (`true`, `false`).
 
-- A changed cell wins over the original. An emptied cell removes the setting; a cell that was empty and stays empty adds nothing. Lists are comma-separated, or a JSON array when an item holds a comma; structured values are JSON.
-- To add a row, leave `row_ref` empty. To remove one, delete it. Row order is list order. Keep every `Overview` row and every header.
-- Cells are formatted as text, so leading zeros and dates stay as typed. A number or date that would change the text is refused. A formula is refused; in a cell not formatted as text, start `=` text with an apostrophe.
-- The import refuses what it cannot decide: renaming a column that has settings attached or is still named elsewhere, removing a column that is still referenced, emptying a required member, or a missing or altered `Original` sheet. Extra sheets are ignored.
+- A changed cell wins over the original. An emptied cell removes the setting; a cell that was empty and stays empty adds nothing. Required data (such as a column's type or a key's fields) cannot be emptied. Lists are comma-separated, or a JSON array when an item holds a comma; structured values are JSON and must have the shape the transform schema gives them.
+- `row_ref` says which item a row is, and identity is never guessed. To add a row, leave it empty. To remove one, delete the whole row. A sheet with both a row without `row_ref` and a missing original row is refused, so remove and add in two passes: import, then export again.
+- Sort or filter with the buttons in a table header, or select whole rows. **Sorting only some columns can put hidden settings on the wrong row.** The import refuses a row whose names now belong to another row's `row_ref`, but it cannot tell such a sort from ordinary edits when the sorted cells leave each row's identifying cells (such as `table` and `alias`, or `name`) where they were.
+- Change the primary key in `Review Overview`; the `Columns` flags only show it.
+- Cells are formatted as text, so leading zeros and dates stay as typed. A number or date that would change the text is refused, including a number where an exact decimal is needed. A formula is refused; in a cell not formatted as text, start `=` text with an apostrophe.
+- The import also refuses renaming a column that has settings attached or is still named elsewhere, removing a column that is still referenced, a missing or altered `Original` sheet, and a copy of a review sheet. Other extra sheets are ignored.
 
 ## Limits
 
 - Formatted casts read only the date or timestamp pattern: `adapter._extract_cast_pattern` accepts a plain string or a cast object's `pattern` member, and the SQL emitters try each pattern with `TRY_TO_TIMESTAMP`. Other cast options such as `dialect`, `locale`, `timezone`, `version`, and `failurePolicy` stay uninterpreted metadata.
 - The Excel review keeps every member, but not every member has a cell. Members without one (unknown members, other modules and records, the module description, core relationship metadata, the `rowCountBetween` and `pattern` quality shorthands, facets other than range, length, precision and scale) are carried in the workbook unchanged and are edited in the source document. So is text a cell cannot hold exactly (over 32,767 characters, or with control characters, carriage returns or `_xHHHH_` sequences): its cell shows a `[kept in workbook: …]` notice that can be replaced or emptied, not edited in part.
-- Renaming a column does not rewrite what refers to it, including SQL expressions; the import refuses instead. Removing a column checks structured references, not names inside `where`, join `on` or other expressions.
-- A workbook made by an earlier version imports as before and holds only that version's subset. An earlier version importing a new workbook would read only its old columns, so upgrade both sides together.
-- The workbook is tested with openpyxl, not with Excel or another spreadsheet program.
+- Renaming a column does not rewrite what refers to it, including SQL expressions; the import refuses instead. Removing a column checks structured references, not names inside `where`, join `on` or other expressions. Both look only at known places, never at unknown members.
+- A workbook made by an earlier released version imports as before and holds only that version's subset. Earlier versions refuse a new workbook because it has no `Overview` sheet.
+- A decimal written as a plain JSON number with more digits than a float holds is already rounded when the source file is loaded, before any export.
+- The workbook is tested with openpyxl and with a headless LibreOffice save (where LibreOffice is installed). It has not been tested in Excel.
 - No upstream UMF package is needed at run time: the runtime depends only on `umf-quality`, the released transform schema is pinned under `tests/schemas/` from tag `umf-v0.10.18` instead of being imported from an upstream package, and vocabulary versions are not enforced.
