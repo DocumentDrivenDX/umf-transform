@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 from typing import Any
 
@@ -20,6 +21,10 @@ _DATE_WITH_FALLBACK = ColumnTransform(
     "raw_value", "date", cast_format="yyyy-MM-dd", fallback_formats=("MM/dd/yyyy",)
 )
 _TIMESTAMP = ColumnTransform("raw_value", "timestamp", cast_format="yyyy-MM-dd HH:mm:ss")
+_QUOTED_TIMESTAMP = ColumnTransform("raw_value", "timestamp", cast_format="yyyy-MM-dd'T'HH:mm:ss")
+_LITERAL_Z_TIMESTAMP = ColumnTransform(
+    "raw_value", "timestamp", cast_format="yyyy-MM-dd'T'HH:mm:ss'Z'"
+)
 _ZONED_TIMESTAMP = ColumnTransform("raw_value", "timestamp", cast_format="yyyy-MM-dd'T'HH:mm:ssXXX")
 
 
@@ -97,10 +102,11 @@ def test_formatted_date_across_apia_skipped_day(spark_session: Any) -> None:
         spark_session.conf.set(config, original)
 
 
-def test_duckdb_formatted_cast_differences() -> None:
+@pytest.mark.parametrize("session_tz", ["UTC", "America/New_York"], ids=["utc", "new-york"])
+def test_duckdb_formatted_cast_differences(session_tz: str) -> None:
     date_cast = cast_column_sql(_DATE)
     zoned_cast = cast_column_sql(_ZONED_TIMESTAMP)
-    with duckdb.connect(config={"threads": 2}) as conn:
+    with duckdb.connect(config={"threads": 2, "TimeZone": session_tz}) as conn:
         dates = conn.execute(
             adapt_sql_for_duckdb(
                 f"SELECT CAST({date_cast} AS STRING) FROM "
@@ -117,5 +123,138 @@ def test_duckdb_formatted_cast_differences() -> None:
 
     # Apache rejects loose width and leading whitespace, and retains year 0000.
     assert dates == [("2026-01-05",), ("2026-01-15",), ("0001-01-01 (BC)",)]
-    # The DuckDB format adapter drops valid zoned inputs as NULL today.
-    assert zoned == (None,)
+    assert zoned == (datetime.datetime(2026, 2, 19, 23, 30),)
+    assert zoned[0].tzinfo is None
+
+
+def test_duckdb_zoned_offset_variants() -> None:
+    zoned_cast = cast_column_sql(_ZONED_TIMESTAMP)
+    with duckdb.connect(config={"threads": 2, "TimeZone": "America/New_York"}) as conn:
+        rows = conn.execute(
+            adapt_sql_for_duckdb(
+                f"SELECT {zoned_cast} FROM (VALUES "
+                "('2026-02-20T01:30:00Z'), ('2026-02-20T01:30:00-05:30')) "
+                "AS inputs(raw_value)"
+            )
+        ).fetchall()
+    assert rows == [
+        (datetime.datetime(2026, 2, 20, 1, 30),),
+        (datetime.datetime(2026, 2, 20, 7, 0),),
+    ]
+
+
+def test_duckdb_zoned_mismatch_is_null_without_error() -> None:
+    zoned_cast = cast_column_sql(_ZONED_TIMESTAMP)
+    with duckdb.connect(config={"threads": 2}) as conn:
+        rows = conn.execute(
+            adapt_sql_for_duckdb(
+                f"SELECT {zoned_cast} FROM (VALUES "
+                "('not-a-timestamp'), ('2026-02-20 01:30:00')) "
+                "AS inputs(raw_value)"
+            )
+        ).fetchall()
+    assert rows == [(None,), (None,)]
+
+
+def test_duckdb_zone_free_formats_keep_legacy_sql() -> None:
+    assert adapt_sql_for_duckdb(cast_column_sql(_TIMESTAMP)) == (
+        "TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y-%m-%d %H:%M:%S')"
+    )
+    assert adapt_sql_for_duckdb(cast_column_sql(_DATE)) == (
+        "CAST(TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y-%m-%d') AS DATE)"
+    )
+
+
+@pytest.mark.parametrize(
+    "fmt",
+    [
+        "yyyy-MM-dd ZZZZZ",
+        "yyyy-MM-dd ZZZZ",
+        "yyyy-MM-dd z",
+        "yyyy-MM-dd'T'HH:mm:ssXXXXX",
+        "yyyy-MM-dd xxxxx",
+    ],
+)
+def test_duckdb_untranslatable_zone_letters_refuse(fmt: str) -> None:
+    with pytest.raises(ValueError, match="supported zone pattern letters"):
+        adapt_sql_for_duckdb(f"TRY_TO_TIMESTAMP(raw_value, '{fmt}')")
+
+
+def _cast_with_format(fmt: str) -> str:
+    """Adapt the DuckDB SQL the emitter produces for Spark pattern *fmt*."""
+    escaped = fmt.replace("'", "''")
+    return adapt_sql_for_duckdb(f"TRY_TO_TIMESTAMP(raw_value, '{escaped}')")
+
+
+def test_duckdb_quoted_literal_is_plain_text() -> None:
+    sql = adapt_sql_for_duckdb(cast_column_sql(_QUOTED_TIMESTAMP))
+    assert sql == "TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y-%m-%dT%H:%M:%S')"
+    with duckdb.connect(config={"threads": 2}) as conn:
+        rows = conn.execute(
+            f"SELECT {sql} FROM (VALUES ('2026-02-20T01:30:00')) AS inputs(raw_value)"
+        ).fetchall()
+    assert rows == [(datetime.datetime(2026, 2, 20, 1, 30),)]
+
+
+def test_duckdb_quoted_zone_letter_is_not_a_zone() -> None:
+    sql = adapt_sql_for_duckdb(cast_column_sql(_LITERAL_Z_TIMESTAMP))
+    assert sql == "TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y-%m-%dT%H:%M:%SZ')"
+    with duckdb.connect(config={"threads": 2, "TimeZone": "America/New_York"}) as conn:
+        rows = conn.execute(
+            f"SELECT {sql} FROM (VALUES "
+            "('2026-02-20T01:30:00Z'), ('2026-02-20T01:30:00+02:00')) AS inputs(raw_value)"
+        ).fetchall()
+    assert rows == [(datetime.datetime(2026, 2, 20, 1, 30),), (None,)]
+
+
+@pytest.mark.parametrize("word", ["xyz", "ZZZ", "xxx", "zmm", "yxz"])
+def test_duckdb_quoted_zone_words_are_copied_verbatim(word: str) -> None:
+    assert _cast_with_format(f"yyyy'{word}'MM") == (
+        f"TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y{word}%m')"
+    )
+
+
+def test_duckdb_doubled_quote_in_quoted_text_is_one_quote() -> None:
+    sql = _cast_with_format("yyyy'x''y'MM")
+    assert sql == "TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Yx''y%m')"
+    with duckdb.connect(config={"threads": 2}) as conn:
+        rows = conn.execute(
+            f"SELECT {sql} FROM (VALUES ('2026x''y02')) AS inputs(raw_value)"
+        ).fetchall()
+    assert rows == [(datetime.datetime(2026, 2, 1),)]
+
+
+def test_duckdb_doubled_quote_outside_quoted_text_is_one_quote() -> None:
+    sql = _cast_with_format("yyyy''MM")
+    assert sql == "TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y''%m')"
+    with duckdb.connect(config={"threads": 2}) as conn:
+        rows = conn.execute(
+            f"SELECT {sql} FROM (VALUES ('2026''02')) AS inputs(raw_value)"
+        ).fetchall()
+    assert rows == [(datetime.datetime(2026, 2, 1),)]
+
+
+def test_duckdb_percent_in_quoted_text_is_doubled() -> None:
+    # A quoted ``%`` is literal text and reaches DuckDB doubled, where strptime
+    # reads it back as one percent character between the surrounding tokens.
+    sql = _cast_with_format("yyyy'%'MM")
+    assert sql == "TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y%%%m')"
+    with duckdb.connect(config={"threads": 2}) as conn:
+        rows = conn.execute(
+            f"SELECT {sql} FROM (VALUES ('2026%02')) AS inputs(raw_value)"
+        ).fetchall()
+    assert rows == [(datetime.datetime(2026, 2, 1),)]
+
+
+@pytest.mark.parametrize(
+    "fmt",
+    [
+        "yyyy-MM-dd'T'HH:mm:ss'",
+        "yyyy'MM",
+        "yyyy-'HH:mm",
+        "yyyy'",
+    ],
+)
+def test_duckdb_missing_closing_quote_refuses(fmt: str) -> None:
+    with pytest.raises(ValueError, match="unterminated quoted literal"):
+        _cast_with_format(fmt)
