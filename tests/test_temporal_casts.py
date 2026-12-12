@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 from typing import Any
 
@@ -97,10 +98,11 @@ def test_formatted_date_across_apia_skipped_day(spark_session: Any) -> None:
         spark_session.conf.set(config, original)
 
 
-def test_duckdb_formatted_cast_differences() -> None:
+@pytest.mark.parametrize("session_tz", ["UTC", "America/New_York"], ids=["utc", "new-york"])
+def test_duckdb_formatted_cast_differences(session_tz: str) -> None:
     date_cast = cast_column_sql(_DATE)
     zoned_cast = cast_column_sql(_ZONED_TIMESTAMP)
-    with duckdb.connect(config={"threads": 2}) as conn:
+    with duckdb.connect(config={"threads": 2, "TimeZone": session_tz}) as conn:
         dates = conn.execute(
             adapt_sql_for_duckdb(
                 f"SELECT CAST({date_cast} AS STRING) FROM "
@@ -117,5 +119,58 @@ def test_duckdb_formatted_cast_differences() -> None:
 
     # Apache rejects loose width and leading whitespace, and retains year 0000.
     assert dates == [("2026-01-05",), ("2026-01-15",), ("0001-01-01 (BC)",)]
-    # The DuckDB format adapter drops valid zoned inputs as NULL today.
-    assert zoned == (None,)
+    assert zoned == (datetime.datetime(2026, 2, 19, 23, 30),)
+    assert zoned[0].tzinfo is None
+
+
+def test_duckdb_zoned_offset_variants() -> None:
+    zoned_cast = cast_column_sql(_ZONED_TIMESTAMP)
+    with duckdb.connect(config={"threads": 2, "TimeZone": "America/New_York"}) as conn:
+        rows = conn.execute(
+            adapt_sql_for_duckdb(
+                f"SELECT {zoned_cast} FROM (VALUES "
+                "('2026-02-20T01:30:00Z'), ('2026-02-20T01:30:00-05:30')) "
+                "AS inputs(raw_value)"
+            )
+        ).fetchall()
+    assert rows == [
+        (datetime.datetime(2026, 2, 20, 1, 30),),
+        (datetime.datetime(2026, 2, 20, 7, 0),),
+    ]
+
+
+def test_duckdb_zoned_mismatch_is_null_without_error() -> None:
+    zoned_cast = cast_column_sql(_ZONED_TIMESTAMP)
+    with duckdb.connect(config={"threads": 2}) as conn:
+        rows = conn.execute(
+            adapt_sql_for_duckdb(
+                f"SELECT {zoned_cast} FROM (VALUES "
+                "('not-a-timestamp'), ('2026-02-20 01:30:00')) "
+                "AS inputs(raw_value)"
+            )
+        ).fetchall()
+    assert rows == [(None,), (None,)]
+
+
+def test_duckdb_zone_free_formats_keep_legacy_sql() -> None:
+    assert adapt_sql_for_duckdb(cast_column_sql(_TIMESTAMP)) == (
+        "TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y-%m-%d %H:%M:%S')"
+    )
+    assert adapt_sql_for_duckdb(cast_column_sql(_DATE)) == (
+        "CAST(TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y-%m-%d') AS DATE)"
+    )
+
+
+@pytest.mark.parametrize(
+    "fmt",
+    [
+        "yyyy-MM-dd ZZZZZ",
+        "yyyy-MM-dd ZZZZ",
+        "yyyy-MM-dd z",
+        "yyyy-MM-dd'T'HH:mm:ssXXXXX",
+        "yyyy-MM-dd xxxxx",
+    ],
+)
+def test_duckdb_untranslatable_zone_letters_refuse(fmt: str) -> None:
+    with pytest.raises(ValueError, match="supported zone pattern letters"):
+        adapt_sql_for_duckdb(f"TRY_TO_TIMESTAMP(raw_value, '{fmt}')")

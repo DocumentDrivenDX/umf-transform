@@ -31,6 +31,38 @@ _DATE_FORMAT_TOKENS: dict[str, str] = {
 }
 
 _DATE_FORMAT_RE = re.compile("|".join(_DATE_FORMAT_TOKENS))
+
+# Spark/Java zone pattern letters mapped onto DuckDB ``strptime`` tokens. A ``None``
+# value marks a letter that has no faithful ``%z`` translation (zone names and
+# second-precision offsets without a colon), which must raise instead of parsing
+# to NULL silently. Alternation order is longest-first so each letter wins.
+_ZONE_FORMAT_TOKENS: dict[str, str | None] = {
+    "XXXXX": None,
+    "XXXX": "%z",
+    "XXX": "%z",
+    "XX": "%z",
+    "X": "%z",
+    "zzzzz": None,
+    "zzzz": None,
+    "zzz": None,
+    "zz": None,
+    "z": None,
+    "ZZZZZ": None,
+    "ZZZZ": None,
+    "ZZZ": "%z",
+    "ZZ": "%z",
+    "Z": "%z",
+    "xxxxx": None,
+    "xxxx": "%z",
+    "xxx": "%z",
+    "xx": "%z",
+    "x": "%z",
+}
+
+_ZONE_FORMAT_RE = re.compile("|".join(_ZONE_FORMAT_TOKENS))
+_ZONE_LETTERS_MESSAGE = (
+    "supported zone pattern letters: X, XX, XXX, XXXX, x, xx, xxx, xxxx, Z, ZZ, ZZZ"
+)
 _STRING_TYPE_RE = re.compile(r"\bSTRING\b", re.IGNORECASE)
 _TEMPORAL_FN_RE = re.compile(r"\b(TRY_TO_DATE|TRY_TO_TIMESTAMP)\s*\(", re.IGNORECASE)
 
@@ -113,9 +145,22 @@ def split_sql_statements(sql: str) -> list[str]:
     return statements
 
 
+def _replace_zone_token(match: re.Match[str]) -> str:
+    """Replace a zone pattern letter, refusing letters with no ``%z`` translation."""
+    replacement = _ZONE_FORMAT_TOKENS[match.group(0)]
+    if replacement is None:
+        msg = (
+            f"untranslatable zone pattern letter {match.group(0)!r} in datetime format; "
+            f"{_ZONE_LETTERS_MESSAGE}"
+        )
+        raise ValueError(msg)
+    return replacement
+
+
 def _spark_format_to_strptime(fmt: str) -> str:
     """Convert Spark/Java DateTimeFormatter pattern tokens into DuckDB ``strptime`` tokens."""
-    return _DATE_FORMAT_RE.sub(lambda m: _DATE_FORMAT_TOKENS[m.group(0)], fmt)
+    converted = _DATE_FORMAT_RE.sub(lambda m: _DATE_FORMAT_TOKENS[m.group(0)], fmt)
+    return _ZONE_FORMAT_RE.sub(_replace_zone_token, converted)
 
 
 def _split_call_args(sql: str, open_paren_idx: int) -> tuple[list[str], int]:
@@ -158,6 +203,18 @@ def _adapt_temporal_call(fn_name: str, args: list[str]) -> str:
     raw_fmt = args[1].strip()
     if len(raw_fmt) >= 2 and raw_fmt[0] == "'" and raw_fmt[-1] == "'":
         inner = raw_fmt[1:-1].replace("''", "'")
+        if _ZONE_FORMAT_RE.search(inner) is not None:
+            # Zone-aware parse: strip Java literal quotes, normalize a trailing
+            # 'Z' offset (DuckDB %z rejects it), and render the parsed
+            # TIMESTAMP WITH TIME ZONE as a plain UTC timestamp so the result is
+            # independent of the DuckDB session time zone.
+            converted = _spark_format_to_strptime(inner).replace("'", "")
+            fmt_sql = f"'{converted}'"
+            value_expr = f"regexp_replace(CAST({expr} AS VARCHAR), 'Z$', '+00:00')"
+            parsed = f"TRY_STRPTIME({value_expr}, {fmt_sql})"
+            if is_date:
+                return f"CAST(timezone('UTC', {parsed}) AS DATE)"
+            return f"timezone('UTC', {parsed})"
         converted = _spark_format_to_strptime(inner).replace("'", "''")
         fmt_sql = f"'{converted}'"
     else:
