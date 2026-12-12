@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator, ValidationError
+from test_excel_fidelity import every_setting_document
 from test_legacy_migration_and_samples import (
     _DOMAIN_TYPES,
     _legacy_commerce_shipment,
@@ -24,13 +25,16 @@ from test_legacy_migration_and_samples import (
     _legacy_with_domain_types,
 )
 
+from umf_transform.excel_schema import SCHEMA, problems
 from umf_transform.legacy_tablespec import (
     convert_legacy_tablespec,
     convert_legacy_tablespec_with_report,
 )
 
 SCHEMAS_DIR = Path(__file__).resolve().parent / "schemas"
-SCHEMA_PATH = SCHEMAS_DIR / "transform.schema.json"
+SCHEMA_PATH = (
+    SCHEMAS_DIR.parents[1] / "packages/umf-transform/src/umf_transform/transform.schema.json"
+)
 README_PATH = SCHEMAS_DIR / "README.md"
 
 
@@ -115,3 +119,31 @@ def test_malformed_legacy_domain_types_are_refused() -> None:
     empty["legacyTableSpec"]["domainTypes"] = {}
     with pytest.raises(ValidationError, match="is not valid under any of the given schemas"):
         validator.validate(empty)
+
+
+def _variants(value: object) -> list[object]:
+    """``value`` with one member, anywhere inside it, dropped or replaced."""
+    others: list[object] = ["", "x", 0, -1, True, None, [], {}, [""], ["x"], {"x": 1}]
+    found: list[object] = list(others)
+    if isinstance(value, dict):
+        for key, child in value.items():
+            found.append({k: v for k, v in value.items() if k != key})
+            found += [{**value, key: variant} for variant in _variants(child)]
+        found += [{**value, key: "x"} for key in ("stage", "expression", "on", "castFormat")]
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            found += [[*value[:index], v, *value[index + 1 :]] for v in _variants(child)]
+    return found
+
+
+def test_runtime_check_agrees_with_jsonschema() -> None:
+    reference = Draft202012Validator(SCHEMA)
+    payloads = [p for doc in _converted_documents() for _, _, p in _transform_payloads(doc)]
+    payloads.append(every_setting_document()["modules"][0]["extensions"]["umf.transform"])
+    checked = 0
+    for payload in payloads:
+        for variant in [payload, *_variants(payload)]:
+            ours = next(problems(variant, SCHEMA, ""), None) is None
+            assert ours == reference.is_valid(variant), variant
+            checked += 1
+    assert checked > 1000

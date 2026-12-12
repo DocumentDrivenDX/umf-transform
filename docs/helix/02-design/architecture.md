@@ -85,8 +85,19 @@ flowchart LR
 5. Emits a Databricks LDP project (`ldp/pipeline.json` plus `ldp/sql/<node_id>.sql` with inline dataset constraints).
 6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact.
 
+## Excel Review
+
+The workbook stores the whole document in a hidden `Original` sheet, checksummed together with the selected module, and the visible sheets are views of it (`umf_transform.excel_review`). Import rebuilds the views from the original and applies only the cells and rows that differ, so an untouched cell leaves its member exactly as it was, including members this package does not know.
+
+- **Which wins**: a changed cell wins over the original; an emptied cell removes the member; the `Original` sheet is not editable.
+- **Row identity**: the `row_ref` column alone ties a row to its item. Each review sheet is an Excel table so a sort carries it. Identity is never guessed from a row's contents.
+- **Refused, not guessed**: a row without `row_ref` while an original row is missing, changed cells that hold what other changed cells of their column held, a rename or removal while the old name or id appears anywhere else, emptying required data, a formula, a number that may have been rounded, and a changed `Original` sheet or copied review sheet.
+- **Schema**: the import checks the edited settings against the released transform schema shipped in the package (`excel_schema`), and refuses only problems the original did not have.
+- **Survives other programs**: every value is text, because LibreOffice saves native booleans as formulas.
+- **Older workbooks** are read by the previous importer, unchanged. New ones require a `Review Overview` sheet, so that importer refuses them.
+
 ## Entry Points & Execution Surface
 
 `umf_transform.backbone.run_committed_artifacts(artifact_dir, raw_inputs)` consumes only `manifest.json`, committed `sql/*.sql` scripts, and committed `quality/*.json` suites after verifying SHA-256 digests, and executes them through the `SqlEngine` protocol: `DuckDbEngine` by default or `conformance.SparkSqlEngine(session)` for a Spark / Spark Connect session. `run_conformance_suite` replays the same artifacts on two or more named engines and compares canonicalized rows.
 
-The full list of commands and entry functions, their inputs, outputs, and required engines lives in the [What it does](../../../packages/umf-transform/README.md#what-it-does) table; its [Limits](../../../packages/umf-transform/README.md#limits) list states where support stops, including the partial Excel round-trip and the uninterpreted cast options.
+The full list of commands and entry functions, their inputs, outputs, and required engines lives in the [What it does](../../../packages/umf-transform/README.md#what-it-does) table; its [Limits](../../../packages/umf-transform/README.md#limits) list states where support stops, including what the Excel review cannot edit and the uninterpreted cast options.

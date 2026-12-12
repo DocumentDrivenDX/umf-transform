@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright (c) 2026 Synaptiq
-"""Cleanroom bidirectional Excel workbook converter for canonical UMF 0.10.0."""
+"""Cleanroom bidirectional Excel workbook converter for canonical UMF 0.10.0.
+
+Export writes a review workbook that keeps the whole document (see
+:mod:`umf_transform.excel_review`). Import also still reads the older four-sheet
+workbook, which holds only part of the settings, exactly as it did before.
+"""
 
 from __future__ import annotations
 
@@ -10,63 +15,30 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from umf_quality.canonical import (
-    decode_umf_literal,
-    extract_module,
-    extract_record_and_fields,
-    load_umf_document,
+from umf_quality.canonical import extract_module, load_umf_document
+from umf_transform.excel_review import (
+    INSTRUCTIONS,
+    OVERVIEW_FIELDS,
+    REVIEW_SHEETS,
+    SHEET_HEADERS,
+    SHEET_ORIGINAL,
+    SHEET_README,
+    SHEET_SETTINGS,
+    WORKBOOK_MARKER,
+    import_review,
+    original_rows,
+    review_sheets,
 )
-from umf_transform.adapter import parse_transform_document
 
 SHEET_OVERVIEW = "Overview"
 SHEET_COLUMNS = "Columns"
 SHEET_QUALITY = "Quality"
 SHEET_RELATIONSHIPS = "Relationships"
-REQUIRED_SHEETS = (SHEET_OVERVIEW, SHEET_COLUMNS, SHEET_QUALITY, SHEET_RELATIONSHIPS)
-
-OVERVIEW_FIELDS = (
-    "document_id",
-    "module_id",
-    "namespace",
-    "record_name",
-    "table_name",
-    "stage",
-    "primary_key",
-    "source_kind",
-    "source_relation",
-    "ingestion_mode",
-    "legacy_table_spec",
-)
-
-COLUMNS_HEADERS = (
-    "name",
-    "scalar_type",
-    "nullability",
-    "primary_key",
-    "allowed_values",
-    "range_min",
-    "range_max",
-    "cast_format",
-    "fallback_formats",
-    "derivation_expression",
-    "contextual_nullability",
-    "description",
-)
-
-QUALITY_HEADERS = (
-    "id",
-    "expectation_type",
-    "stage",
-    "severity",
-    "kwargs",
-    "description",
-)
-
-RELATIONSHIPS_HEADERS = (
-    "column",
-    "references_table",
-    "references_column",
-)
+REQUIRED_SHEETS = REVIEW_SHEETS
+COLUMNS_HEADERS = SHEET_HEADERS[SHEET_COLUMNS]
+QUALITY_HEADERS = SHEET_HEADERS[SHEET_QUALITY]
+RELATIONSHIPS_HEADERS = SHEET_HEADERS[SHEET_RELATIONSHIPS]
+_LEGACY_SHEETS = (SHEET_OVERVIEW, SHEET_COLUMNS, SHEET_QUALITY, SHEET_RELATIONSHIPS)
 
 _VALID_TRANSFORM_STAGES = frozenset({"raw", "ingested", "curated", "gold"})
 _VALID_QUALITY_STAGES = frozenset({"raw", "ingested", "curated", "any"})
@@ -151,220 +123,7 @@ def _coerce_range_scalar(value: Any, scalar_type: str) -> Any:
     return str(value).strip() if isinstance(value, str) else value
 
 
-def _transform_ext(node: Mapping[str, Any] | None) -> Mapping[str, Any]:
-    if not isinstance(node, Mapping):
-        return {}
-    ext = (node.get("extensions") or {}).get("umf.transform")
-    return ext if isinstance(ext, Mapping) else {}
-
-
-def _quality_ext(node: Mapping[str, Any] | None) -> Mapping[str, Any]:
-    if not isinstance(node, Mapping):
-        return {}
-    ext = (node.get("extensions") or {}).get("umf.quality")
-    return ext if isinstance(ext, Mapping) else {}
-
-
-def _merged_transform_ext(
-    document: Mapping[str, Any],
-    module: Mapping[str, Any],
-    record: Mapping[str, Any] | None,
-) -> dict[str, Any]:
-    merged: dict[str, Any] = {}
-    for layer in (document, module, record):
-        merged.update(_transform_ext(layer))
-    return merged
-
-
-def _format_legacy_table_spec(raw: Any) -> str:
-    if isinstance(raw, Mapping) and raw:
-        return json.dumps(dict(raw), sort_keys=True)
-    return ""
-
-
-def _format_cast_format(raw: Any) -> str:
-    if isinstance(raw, str):
-        return raw
-    if isinstance(raw, Mapping):
-        return json.dumps(dict(raw), sort_keys=True)
-    return ""
-
-
-def _format_derivation_expr(col_ext: Mapping[str, Any]) -> str:
-    deriv = col_ext.get("derivation")
-    if isinstance(deriv, Mapping):
-        expr = deriv.get("expression")
-        if isinstance(expr, str):
-            return expr
-        if isinstance(expr, Mapping):
-            return json.dumps(dict(expr), sort_keys=True)
-    raw_expr = col_ext.get("expression")
-    return raw_expr if isinstance(raw_expr, str) else ""
-
-
-def _build_overview_pairs(
-    doc: Mapping[str, Any],
-    module: Mapping[str, Any],
-    record: Mapping[str, Any] | None,
-) -> list[tuple[str, str]]:
-    spec = parse_transform_document(doc, module_id=str(module["id"]))
-    ext = _merged_transform_ext(doc, module, record)
-    src = ext.get("source") if isinstance(ext.get("source"), Mapping) else {}
-    ing = ext.get("ingestion") if isinstance(ext.get("ingestion"), Mapping) else {}
-    stage = str(ext.get("stage") or spec.role.value)
-    src_rel = str(src.get("relation") or src.get("location") or "")
-    values = {
-        "document_id": spec.document_id,
-        "module_id": spec.module_id,
-        "namespace": str(module.get("namespace") or f"urn:umf:{spec.module_id}:"),
-        "record_name": spec.record_name,
-        "table_name": spec.table_name,
-        "stage": stage,
-        "primary_key": ", ".join(spec.primary_key),
-        "source_kind": str(src.get("kind") or ""),
-        "source_relation": src_rel,
-        "ingestion_mode": str(ing.get("mode") or ""),
-        "legacy_table_spec": _format_legacy_table_spec(ext.get("legacyTableSpec")),
-    }
-    # The legacy row is optional: emit it only when a migration retained something.
-    return [
-        (key, values[key]) for key in OVERVIEW_FIELDS if key != "legacy_table_spec" or values[key]
-    ]
-
-
-def _build_column_row(field_elem: Mapping[str, Any], pk_set: set[str]) -> list[Any]:
-    name = str(field_elem.get("name") or field_elem["id"])
-    col_ext = _transform_ext(field_elem)
-    q_ext = _quality_ext(field_elem)
-    allowed = field_elem.get("allowedValues")
-    allowed_json = (
-        json.dumps([decode_umf_literal(v) for v in allowed], sort_keys=True)
-        if isinstance(allowed, list) and allowed
-        else ""
-    )
-    facets = field_elem.get("facets")
-    rng = facets.get("range") if isinstance(facets, Mapping) else {}
-    range_min = (
-        decode_umf_literal(rng["min"]) if isinstance(rng, Mapping) and "min" in rng else None
-    )
-    range_max = (
-        decode_umf_literal(rng["max"]) if isinstance(rng, Mapping) and "max" in rng else None
-    )
-    fallbacks = col_ext.get("fallbackFormats")
-    fb_json = json.dumps(list(fallbacks)) if isinstance(fallbacks, list) and fallbacks else ""
-    ctx_null = q_ext.get("contextualNullability")
-    ctx_json = (
-        json.dumps({str(k): bool(v) for k, v in ctx_null.items()}, sort_keys=True)
-        if isinstance(ctx_null, Mapping) and ctx_null
-        else ""
-    )
-    return [
-        name,
-        str(field_elem.get("scalarType") or "string").lower(),
-        str(field_elem.get("nullability") or "absent-allowed"),
-        name in pk_set,
-        allowed_json,
-        range_min,
-        range_max,
-        _format_cast_format(col_ext.get("castFormat")),
-        fb_json,
-        _format_derivation_expr(col_ext),
-        ctx_json,
-        str(field_elem.get("description") or ""),
-    ]
-
-
-def _collect_quality_rows(
-    doc: Mapping[str, Any],
-    module: Mapping[str, Any],
-    record: Mapping[str, Any] | None,
-    fields: Sequence[Mapping[str, Any]],
-    table_name: str,
-) -> list[list[Any]]:
-    nodes: list[tuple[Mapping[str, Any] | None, str | None]] = [
-        (doc, None),
-        (module, None),
-        (record, None),
-    ]
-    for field_elem in fields:
-        nodes.append((field_elem, str(field_elem.get("name") or field_elem["id"])))
-
-    rows: list[list[Any]] = []
-    for node, default_col in nodes:
-        q_ext = _quality_ext(node)
-        default_stage = str(q_ext.get("stage") or "ingested")
-        for item in q_ext.get("expectations") or []:
-            if not isinstance(item, Mapping):
-                continue
-            etype = item.get("expectationType") or item.get("type") or item.get("expectation_type")
-            if not isinstance(etype, str) or not etype:
-                continue
-            kwargs = dict(item.get("kwargs") or {})
-            if default_col is not None and "column" not in kwargs:
-                kwargs["column"] = default_col
-            exp_id = str(item.get("id") or f"{table_name}-exp-{len(rows) + 1:03d}")
-            rows.append([
-                exp_id,
-                etype,
-                str(item.get("stage") or default_stage),
-                str(item.get("severity") or "error"),
-                json.dumps(kwargs, sort_keys=True),
-                str(item.get("description") or ""),
-            ])
-    return rows
-
-
-def _append_rel_triple(
-    seen: set[tuple[str, str, str]],
-    rows: list[list[str]],
-    col: Any,
-    ref_tbl: Any,
-    ref_col: Any,
-) -> None:
-    if col and ref_tbl and ref_col:
-        triple = (str(col), str(ref_tbl), str(ref_col))
-        if triple not in seen:
-            seen.add(triple)
-            rows.append(list(triple))
-
-
-def _collect_relationship_rows(
-    module: Mapping[str, Any],
-    record: Mapping[str, Any] | None,
-) -> list[list[str]]:
-    seen: set[tuple[str, str, str]] = set()
-    rows: list[list[str]] = []
-    record_ids = {record.get("id"), record.get("name")} if record else set()
-
-    for rel in module.get("relationships") or []:
-        if not isinstance(rel, Mapping):
-            continue
-        sources = rel.get("source") or []
-        targets = rel.get("target") or []
-        if not sources or not targets:
-            continue
-        src, tgt = sources[0], targets[0]
-        if record_ids and src.get("element") not in record_ids:
-            continue
-        col = src.get("field") or _transform_ext(rel).get("sourceField")
-        _append_rel_triple(
-            seen, rows, col, tgt.get("table") or tgt.get("element"), tgt.get("field") or col
-        )
-
-    for node in (module, record):
-        for fk in _transform_ext(node).get("foreignKeys") or []:
-            if isinstance(fk, Mapping):
-                _append_rel_triple(
-                    seen,
-                    rows,
-                    fk.get("column"),
-                    fk.get("referencesTable") or fk.get("references_table"),
-                    fk.get("referencesColumn") or fk.get("references_column"),
-                )
-    return rows
-
-
-def _style_worksheet(
+def _write_sheet(
     ws: Any,
     headers: Sequence[str],
     rows: Sequence[Sequence[Any]],
@@ -376,26 +135,43 @@ def _style_worksheet(
     header_align = alignment_cls(horizontal="left", vertical="center")
     body_align = alignment_cls(horizontal="left", vertical="top", wrap_text=True)
 
-    ws.append(list(headers))
-    for col_idx in range(1, len(headers) + 1):
-        cell = ws.cell(row=1, column=col_idx)
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = header_align
-
-    for row in rows:
-        ws.append(list(row))
-        for col_idx in range(1, len(headers) + 1):
-            ws.cell(row=ws.max_row, column=col_idx).alignment = body_align
+    for row_idx, row in enumerate([headers, *rows], start=1):
+        for col_idx, value in enumerate(row, start=1):
+            cell = ws.cell(row=row_idx, column=col_idx)
+            if value is not None:
+                cell.value = value
+            if isinstance(value, str):
+                # Keep text as text, even "=1+1" or "#N/A".
+                cell.data_type = "s"
+                cell.quotePrefix = value.startswith("=")
+            if row_idx == 1:
+                cell.fill, cell.font, cell.alignment = header_fill, header_font, header_align
+            else:
+                cell.alignment = body_align
+                # Excel shows "####" for a Text-formatted cell over 255 characters.
+                if not isinstance(value, str) or len(value) <= 255:
+                    cell.number_format = "@"
 
     ws.freeze_panes = "A2"
     for col_idx, header in enumerate(headers, start=1):
         max_len = len(str(header))
         for row in rows:
-            val = row[col_idx - 1] if col_idx - 1 < len(row) else ""
+            val = row[col_idx - 1]
             line_max = max((len(line) for line in str(val or "").splitlines()), default=0)
             max_len = max(max_len, line_max)
-        ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 3, 14), 54)
+        column = ws.column_dimensions[get_column_letter(col_idx)]
+        column.width = min(max(max_len + 3, 14), 54)
+        # What a reviewer types stays text: no dates, numbers or lost leading zeros.
+        column.number_format = "@"
+
+
+def _add_table(ws: Any, headers: Sequence[str], rows: int, get_column_letter: Any) -> None:
+    """Make the sheet one Excel table, so sorting from its header carries ``row_ref``."""
+    from openpyxl.worksheet.table import Table
+
+    # A table needs a body row, even an empty one.
+    ref = f"A1:{get_column_letter(len(headers))}{max(rows, 1) + 1}"
+    ws.add_table(Table(displayName=f"review_{ws.title.replace(' ', '_')}", ref=ref))
 
 
 def export_umf_to_workbook(
@@ -404,35 +180,32 @@ def export_umf_to_workbook(
     *,
     module_id: str | None = None,
 ) -> Path:
-    """Export a canonical UMF 0.10.0 document to a styled 4-sheet Excel workbook."""
+    """Export a canonical UMF 0.10.0 document to a review workbook that keeps all of it."""
     openpyxl, styles = _load_openpyxl()
     doc = load_umf_document(_resolve_document_source(document))
-    module = extract_module(doc, module_id=module_id)
-    record, fields = extract_record_and_fields(module)
-    spec = parse_transform_document(doc, module_id=str(module["id"]))
+    selected = str(extract_module(doc, module_id=module_id)["id"])
+    original = original_rows(doc, selected)
 
     wb = openpyxl.Workbook()
     wb.properties.creator = "umf-transform"
+    wb.properties.keywords = WORKBOOK_MARKER
     wb.properties.created = dt.datetime(2026, 1, 1, 0, 0, 0)
     wb.properties.modified = dt.datetime(2026, 1, 1, 0, 0, 0)
 
-    ws_overview = wb.active
-    ws_overview.title = SHEET_OVERVIEW
-    overview_pairs = _build_overview_pairs(doc, module, record)
-    _style_worksheet(ws_overview, ("field", "value"), overview_pairs, styles)
-
-    pk_set = set(spec.primary_key)
-    col_rows = [_build_column_row(field_elem, pk_set) for field_elem in fields]
-    ws_columns = wb.create_sheet(title=SHEET_COLUMNS)
-    _style_worksheet(ws_columns, COLUMNS_HEADERS, col_rows, styles)
-
-    qual_rows = _collect_quality_rows(doc, module, record, fields, spec.table_name)
-    ws_quality = wb.create_sheet(title=SHEET_QUALITY)
-    _style_worksheet(ws_quality, QUALITY_HEADERS, qual_rows, styles)
-
-    rel_rows = _collect_relationship_rows(module, record)
-    ws_rels = wb.create_sheet(title=SHEET_RELATIONSHIPS)
-    _style_worksheet(ws_rels, RELATIONSHIPS_HEADERS, rel_rows, styles)
+    wb.remove(wb.active)
+    for title, headers, rows in review_sheets(doc, selected):
+        ws = wb.create_sheet(title=title)
+        _write_sheet(ws, headers, rows, styles)
+        _add_table(ws, headers, len(rows), styles[3])
+    ws_readme = wb.create_sheet(title=SHEET_README)
+    _write_sheet(ws_readme, ("How to edit this workbook",), [[t] for t in INSTRUCTIONS], styles)
+    ws_readme.column_dimensions["A"].width = 100
+    ws_original = wb.create_sheet(title=SHEET_ORIGINAL)
+    for row_idx, row in enumerate(original, start=1):
+        for col_idx, value in enumerate(row, start=1):
+            cell = ws_original.cell(row=row_idx, column=col_idx, value=value)
+            cell.data_type = "s"
+    ws_original.sheet_state = "hidden"
 
     out_path = Path(output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -733,16 +506,39 @@ def _build_module_extensions(
     return extensions
 
 
+def _is_review_workbook(wb: Any) -> bool:
+    """True for a workbook that holds its original, or says that it did."""
+    names = {SHEET_ORIGINAL, SHEET_SETTINGS}.intersection(wb.sheetnames)
+    if names or wb.properties.keywords == WORKBOOK_MARKER:
+        return True
+    return any(
+        "row_ref" in next(wb[name].iter_rows(max_row=1, values_only=True), ())
+        for name in SHEET_HEADERS
+        if name in wb.sheetnames
+    )
+
+
 def import_workbook_to_umf(workbook_path: str | Path) -> dict[str, Any]:
-    """Import a 4-sheet Excel workbook into a canonical UMF 0.10.0 document."""
+    """Import a reviewed Excel workbook into a canonical UMF 0.10.0 document.
+
+    A review workbook returns the exported document with the edited cells and rows
+    applied. An older four-sheet workbook is rebuilt from its cells alone.
+    """
     openpyxl, _ = _load_openpyxl()
     path = Path(workbook_path)
     if not path.is_file():
         msg = f"Workbook not found: {path}"
         raise FileNotFoundError(msg)
 
-    wb = openpyxl.load_workbook(path, data_only=True)
-    missing = [name for name in REQUIRED_SHEETS if name not in wb.sheetnames]
+    # Formulas are read as formulas so a review workbook can refuse them.
+    wb = openpyxl.load_workbook(path)
+    if _is_review_workbook(wb):
+        return import_review(wb)
+    return _import_legacy_workbook(openpyxl.load_workbook(path, data_only=True))
+
+
+def _import_legacy_workbook(wb: Any) -> dict[str, Any]:
+    missing = [name for name in _LEGACY_SHEETS if name not in wb.sheetnames]
     if missing:
         msg = f"Workbook is missing required sheet(s): {', '.join(missing)}"
         raise ValueError(msg)
