@@ -17,10 +17,13 @@ from typing import Any
 
 from umf_quality.canonical import extract_module, load_umf_document
 from umf_transform.excel_review import (
+    INSTRUCTIONS,
     OVERVIEW_FIELDS,
     REVIEW_SHEETS,
     SHEET_HEADERS,
     SHEET_ORIGINAL,
+    SHEET_README,
+    SHEET_SETTINGS,
     WORKBOOK_MARKER,
     import_review,
     original_rows,
@@ -162,6 +165,15 @@ def _write_sheet(
         column.number_format = "@"
 
 
+def _add_table(ws: Any, headers: Sequence[str], rows: int, get_column_letter: Any) -> None:
+    """Make the sheet one Excel table, so sorting from its header carries ``row_ref``."""
+    from openpyxl.worksheet.table import Table
+
+    # A table needs a body row, even an empty one.
+    ref = f"A1:{get_column_letter(len(headers))}{max(rows, 1) + 1}"
+    ws.add_table(Table(displayName=f"review_{ws.title.replace(' ', '_')}", ref=ref))
+
+
 def export_umf_to_workbook(
     document: Mapping[str, Any] | str | Path,
     output_path: str | Path,
@@ -182,7 +194,12 @@ def export_umf_to_workbook(
 
     wb.remove(wb.active)
     for title, headers, rows in review_sheets(doc, selected):
-        _write_sheet(wb.create_sheet(title=title), headers, rows, styles)
+        ws = wb.create_sheet(title=title)
+        _write_sheet(ws, headers, rows, styles)
+        _add_table(ws, headers, len(rows), styles[3])
+    ws_readme = wb.create_sheet(title=SHEET_README)
+    _write_sheet(ws_readme, ("How to edit this workbook",), [[t] for t in INSTRUCTIONS], styles)
+    ws_readme.column_dimensions["A"].width = 100
     ws_original = wb.create_sheet(title=SHEET_ORIGINAL)
     for row_idx, row in enumerate(original, start=1):
         for col_idx, value in enumerate(row, start=1):
@@ -491,7 +508,8 @@ def _build_module_extensions(
 
 def _is_review_workbook(wb: Any) -> bool:
     """True for a workbook that holds its original, or says that it did."""
-    if SHEET_ORIGINAL in wb.sheetnames or wb.properties.keywords == WORKBOOK_MARKER:
+    names = {SHEET_ORIGINAL, SHEET_SETTINGS}.intersection(wb.sheetnames)
+    if names or wb.properties.keywords == WORKBOOK_MARKER:
         return True
     return any(
         "row_ref" in next(wb[name].iter_rows(max_row=1, values_only=True), ())

@@ -15,15 +15,18 @@ import json
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 MAX_CELL_CHARS = 32767
 MARKER_PREFIX = "[kept in workbook:"
+# Whole numbers from here on are not exact in a spreadsheet's numeric cell.
+MAX_EXACT = 2**53
 
 # What a cell cannot hold exactly: XML-illegal characters, carriage returns (read
 # back as line feeds), ``_xHHHH_``, which Excel reads as a character escape, and
 # ``x005F_``, which openpyxl drops when it reads.
-_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\ud800-\udfff￾￿]|_x[0-9A-Fa-f]{4}_|x005F_")
+_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]|_x[0-9A-Fa-f]{4}_|x005F_")
 _DELIMITER_ESCAPES = {"\\": "\\\\", "\t": "\\t", "\n": "\\n", "\r": "\\r", " ": "\\s"}
 _DELIMITER_UNESCAPES = {escaped: raw for raw, escaped in _DELIMITER_ESCAPES.items()}
 
@@ -72,10 +75,6 @@ def unchanged(cell: Any, shown: Any) -> bool:
     """True when the cell still says what the export wrote."""
     if shown is None or shown == "":
         return is_empty(cell)
-    if isinstance(shown, bool):
-        if isinstance(cell, str):
-            return cell.strip().lower() == str(shown).lower()
-        return isinstance(cell, bool) and cell is shown
     # Excel may turn untouched text into a number or date; accept that only when
     # the text can be recovered exactly, so "00123" turned into 123 is a change.
     return _converted_text(cell) == shown
@@ -111,9 +110,23 @@ def _show_scalar(value: Any) -> str | None:
     return safe_text(json.dumps(value))
 
 
+def exact_float(text: str) -> float:
+    """``text`` as a float, refused when the float would not say the same number."""
+    value = float(text)
+    if Decimal(repr(value)) != Decimal(text):
+        msg = f"{text} would be rounded; write it as a quoted string"
+        raise ValueError(msg)
+    return value
+
+
+def _refuse_constant(text: str) -> Any:
+    msg = f"{text} is not a JSON number"
+    raise ValueError(msg)
+
+
 def _load_json(text: str) -> Any:
     try:
-        return json.loads(text)
+        return json.loads(text, parse_float=exact_float, parse_constant=_refuse_constant)
     except json.JSONDecodeError as exc:
         msg = f"invalid JSON: {exc}"
         raise ValueError(msg) from exc
@@ -146,14 +159,19 @@ def read_bool(cell: Any) -> bool:
     raise ValueError(msg)
 
 
-def _show_bool(value: Any) -> Any:
-    return value if value is None or isinstance(value, bool) else _show_scalar(value)
+def _show_bool(value: Any) -> str | None:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return _show_scalar(value)
 
 
 BOOL = Kind(_show_bool, read_bool)
 
 
 def _read_int(cell: Any) -> int:
+    if isinstance(cell, int | float) and abs(cell) >= MAX_EXACT:
+        msg = f"the number {cell} may have been rounded; type it as text"
+        raise ValueError(msg)
     text = number_text(cell) if isinstance(cell, int | float) else str(cell).strip()
     if isinstance(cell, bool) or not re.fullmatch(r"\d+", text):
         msg = f"invalid value {cell!r}; expected a whole number, 0 or more"

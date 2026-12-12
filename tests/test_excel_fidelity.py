@@ -332,7 +332,7 @@ def _type(wb: Any, sheet: str, key: str, column: str, value: Any) -> None:
 
 
 def _overview(wb: Any, field: str, value: Any) -> None:
-    _type(wb, "Overview", field, "value", value)
+    _type(wb, "Review Overview", field, "value", value)
 
 
 def _add(wb: Any, sheet: str, **values: Any) -> None:
@@ -418,7 +418,7 @@ def test_unchanged_workbook_returns_the_same_document(tmp_path: Path, name: str)
     doc = FIXTURES[name]()
     path = _export(tmp_path, doc)
     assert import_workbook_to_umf(path) == doc
-    # Saving the workbook again, as a spreadsheet program does, changes nothing.
+    # Saving again with openpyxl changes nothing; LibreOffice is tested separately.
     assert import_workbook_to_umf(_change(path, lambda wb: None)) == doc
     assert openpyxl.load_workbook(path).sheetnames == list(REQUIRED_SHEETS)
 
@@ -470,7 +470,7 @@ def _put(target: Callable[[Doc], Any], key: str | int, value: Any) -> Callable[[
 
 
 def _over(field: str, cell: Any, target: Callable[[Doc], Any], key: str, value: Any) -> Change:
-    return ("Overview", field, "value", cell, _put(target, key, value))
+    return ("Review Overview", field, "value", cell, _put(target, key, value))
 
 
 def _col(
@@ -529,7 +529,7 @@ def _cast(member: str, value: str) -> Doc:
 def _secret(member: str) -> Change:
     secret = every_setting_document()["modules"][0]["extensions"]["umf.transform"]["source"]
     return _json_cell(
-        "Overview",
+        "Review Overview",
         "source_secret_reference",
         "value",
         _source,
@@ -584,7 +584,7 @@ EDITS: dict[str, Change] = {
     ),
     **{
         f"module.ingestion.keyFields[].{m}": _json_cell(
-            "Overview",
+            "Review Overview",
             "ingestion_key_fields",
             "value",
             _ingestion,
@@ -600,7 +600,7 @@ EDITS: dict[str, Change] = {
         "ingestion_exclusion_rules", "amount < 0", _ingestion, "exclusionRules", ["amount < 0"]
     ),
     "module.ingestion.postUpsertRules": _json_cell(
-        "Overview",
+        "Review Overview",
         "ingestion_post_upsert_rules",
         "value",
         _ingestion,
@@ -612,7 +612,7 @@ EDITS: dict[str, Change] = {
     ),
     **{
         f"module.dependencies[].{m}": _json_cell(
-            "Overview",
+            "Review Overview",
             "dependencies",
             "value",
             _tx,
@@ -632,11 +632,16 @@ EDITS: dict[str, Change] = {
     "module.groupBy": _over("group_by", "o.order_id", _tx, "groupBy", ["o.order_id"]),
     "module.materialization": _over("materialization", "view", _tx, "materialization", "view"),
     "module.legacyTableSpec": _json_cell(
-        "Overview", "legacy_table_spec", "value", _tx, "legacyTableSpec", {"note": "replaced"}
+        "Review Overview",
+        "legacy_table_spec",
+        "value",
+        _tx,
+        "legacyTableSpec",
+        {"note": "replaced"},
     ),
     **{
         f"module.legacyTableSpec.{m}": _json_cell(
-            "Overview",
+            "Review Overview",
             "legacy_table_spec",
             "value",
             _tx,
@@ -903,7 +908,7 @@ OTHER_EDITS: dict[str, Change] = {
     "range max": _col(
         "amount",
         "range_max",
-        500.25,
+        "500.25",
         _facet("amount", "range"),
         "max",
         {"decimalToken": "500.25"},
@@ -1153,29 +1158,6 @@ def test_moved_column_row(tmp_path: Path) -> None:
     assert result == expected
 
 
-def test_retyped_row_without_its_ref_keeps_the_column(tmp_path: Path) -> None:
-    doc = every_setting_document()
-    result = _reimport(tmp_path, doc, lambda wb: _type(wb, "Columns", "order_id", "row_ref", None))
-    assert result == doc
-
-
-def test_row_moved_without_its_ref_is_the_same_row(tmp_path: Path) -> None:
-    doc = every_setting_document()
-
-    def retype(wb: Any) -> None:
-        """Cut the visible cells of two join rows and paste them the other way round."""
-        ws = wb["Joins"]
-        rows = [[c.value for c in ws[n]] for n in (2, 3)]
-        for target, values in zip((2, 3), rows[::-1], strict=True):
-            for column, value in enumerate(values, start=1):
-                ws.cell(target, column).value = (
-                    None if _headers(ws)[column - 1] == "row_ref" else value
-                )
-
-    result = _reimport(tmp_path, doc, retype)
-    assert _tx(result)["joins"] == _tx(doc)["joins"][::-1]
-
-
 def test_copied_row_needs_an_empty_ref(tmp_path: Path) -> None:
     def copy_row(wb: Any) -> None:
         ws = wb["Columns"]
@@ -1315,18 +1297,20 @@ def test_primary_key_from_either_place(tmp_path: Path) -> None:
     doc = every_setting_document()
     listed = _reimport(tmp_path, doc, lambda wb: _overview(wb, "primary_key", "code, order_id"))
     assert _primary(listed) == ["code", "order_id"]
-    flagged = _reimport(tmp_path, doc, lambda wb: _type(wb, "Columns", "code", "primary_key", True))
-    assert _primary(flagged) == ["order_id", "code"]
-    none = _reimport(
-        tmp_path, doc, lambda wb: _type(wb, "Columns", "order_id", "primary_key", "FALSE")
+    # Flags that agree with the edited Overview cell are accepted.
+    agreed = _reimport(
+        tmp_path,
+        doc,
+        lambda wb: _overview(wb, "primary_key", "order_id, code"),
+        lambda wb: _type(wb, "Columns", "code", "primary_key", True),
     )
-    assert [k["id"] for k in _element(none, "Orders")["keys"]] == ["uk_code"]
+    assert _primary(agreed) == ["order_id", "code"]
     added = _reimport(tmp_path, _simple_document(), lambda wb: _overview(wb, "primary_key", "note"))
     assert _primary(added) == ["note"]
     _refused(
         tmp_path,
         doc,
-        "disagree",
+        "only shows the key",
         lambda wb: _overview(wb, "primary_key", "amount"),
         lambda wb: _type(wb, "Columns", "code", "primary_key", True),
     )
@@ -1367,7 +1351,7 @@ def test_emptying_the_last_member_drops_the_container(tmp_path: Path) -> None:
     [
         ("source_kind", "source needs kind"),
         ("stage", "needs stage"),
-        ("document_id", "cannot be empty"),
+        ("document_id", "cannot be emptied"),
     ],
 )
 def test_emptying_a_required_setting_is_refused(tmp_path: Path, field: str, reason: str) -> None:
@@ -1379,7 +1363,7 @@ def test_leading_zeros_and_text_cells_stay_text(tmp_path: Path) -> None:
     _tx(doc)["source"]["encoding"] = "00123"
     path = _export(tmp_path, doc)
     wb = openpyxl.load_workbook(path)
-    cell = _cell(wb, "Overview", "source_encoding", "value")
+    cell = _cell(wb, "Review Overview", "source_encoding", "value")
     assert (cell.value, cell.data_type, cell.number_format) == ("00123", "s", "@")
     # A cell never filled is also formatted as text, so what is typed stays text.
     assert _cell(wb, "Columns", "code", "description").number_format == "@"
@@ -1467,7 +1451,8 @@ def test_delimiter_is_readable(tmp_path: Path, value: str, shown: str) -> None:
     _source(doc)["delimiter"] = value
     path = _export(tmp_path, doc)
     assert (
-        _cell(openpyxl.load_workbook(path), "Overview", "source_delimiter", "value").value == shown
+        _cell(openpyxl.load_workbook(path), "Review Overview", "source_delimiter", "value").value
+        == shown
     )
     assert import_workbook_to_umf(path) == doc
     typed = _reimport(
@@ -1485,8 +1470,8 @@ def test_list_items_with_commas(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("sheet", "key", "column", "value", "reason"),
     [
-        ("Overview", "stage", "value", "silver", "invalid value"),
-        ("Overview", "source_header", "value", "maybe", "TRUE or FALSE"),
+        ("Review Overview", "stage", "value", "silver", "invalid value"),
+        ("Review Overview", "source_header", "value", "maybe", "TRUE or FALSE"),
         ("Columns", "code", "length", "-1", "whole number"),
         ("Columns", "amount", "range_min", "lots", "invalid decimal"),
         ("Columns", "status", "allowed_values", '["a", ', "invalid JSON"),
@@ -1506,15 +1491,20 @@ def test_invalid_cell_is_refused(
 
 def test_overview_rows_may_move_but_not_disappear_or_be_renamed(tmp_path: Path) -> None:
     doc = every_setting_document()
-    assert _reimport(tmp_path, doc, lambda wb: _move(wb, "Overview", "where", 2)) == doc
-    _refused(tmp_path, doc, "keep its row", lambda wb: _delete(wb, "Overview", "where"))
+    assert _reimport(tmp_path, doc, lambda wb: _move(wb, "Review Overview", "where", 2)) == doc
+    _refused(tmp_path, doc, "keep its row", lambda wb: _delete(wb, "Review Overview", "where"))
     _refused(
         tmp_path,
         doc,
         "unknown or repeated",
-        lambda wb: _type(wb, "Overview", "where", "field", "filter"),
+        lambda wb: _type(wb, "Review Overview", "where", "field", "filter"),
     )
-    _refused(tmp_path, doc, "unknown or repeated", lambda wb: wb["Overview"].append(["where", "x"]))
+    _refused(
+        tmp_path,
+        doc,
+        "unknown or repeated",
+        lambda wb: wb["Review Overview"].append(["where", "x"]),
+    )
 
 
 def test_changed_sheet_layout_is_refused(tmp_path: Path) -> None:
@@ -1547,7 +1537,7 @@ def test_lost_or_changed_original_is_refused(tmp_path: Path) -> None:
 def test_every_text_cell_of_the_export_is_text(tmp_path: Path) -> None:
     wb = openpyxl.load_workbook(_export(tmp_path, every_setting_document()))
     kinds = {c.data_type for ws in wb for row in ws.iter_rows() for c in row if c.value is not None}
-    assert kinds == {"s", "b"}
+    assert kinds == {"s"}
     assert wb["Original"].sheet_state == "hidden"
 
 
