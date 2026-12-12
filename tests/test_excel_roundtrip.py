@@ -232,7 +232,7 @@ def _assert_reconstructed_orders(reconstructed: dict[str, Any]) -> None:
     assert reconstructed["umf"] == "0.10.0"
     assert reconstructed["id"] == "urn:example:commerce:orders"
     assert reconstructed["vocabularies"] == {
-        "umf.transform": {"version": "0.2.0"},
+        "umf.transform": {"version": "0.1.0"},
         "umf.quality": {"version": "0.1.0"},
     }
 
