@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
+
+import pytest
 
 from umf_quality import (
     Expectation,
@@ -18,6 +21,7 @@ from umf_quality import (
     generate_baseline_suite,
     import_gx_suite,
     profile_to_expectations,
+    select_spark_functions,
 )
 
 
@@ -149,6 +153,7 @@ def test_import_external_gx_suite_defaults() -> None:
     assert imported.expectations[0].source == "gx_import"
 
 
+@pytest.mark.apache_spark
 def test_spark_native_executor_all_seven_expectations_pass_and_fail(spark_session: Any) -> None:
     suite = generate_baseline_suite(_inventory_umf_document(), context="ingested")
     executor = SparkNativeQualityExecutor()
@@ -158,6 +163,21 @@ def test_spark_native_executor_all_seven_expectations_pass_and_fail(spark_sessio
         {"sku": "SKU-101", "warehouse_zone": "east", "on_hand_qty": 25},
         {"sku": "SKU-102", "warehouse_zone": "west", "on_hand_qty": 120},
     ])
+    from pyspark.sql import functions as classic_functions
+
+    if os.environ.get("UMF_TEST_SPARK") == "apache":
+        default_functions = classic_functions
+        from pyspark.sql.functions import builtin as override_functions
+    else:
+        from pyspark.sql.connect import functions as default_functions
+
+        override_functions = classic_functions
+
+    assert select_spark_functions(good_df) is default_functions
+    assert (
+        select_spark_functions(good_df, functions_module=override_functions) is override_functions
+    )
+
     ok_res = executor.evaluate(suite, good_df, stage=QualityStage.INGESTED)
     assert ok_res.passed is True
     assert ok_res.failed_results() == []
@@ -234,6 +254,7 @@ def test_spark_native_executor_staged_filtering_and_fail_closed(spark_session: A
     assert "unsupported expectation" in unsupported.details["error"]
 
 
+@pytest.mark.apache_spark
 def test_spark_native_profiler_and_profile_to_expectations(spark_session: Any) -> None:
     rows = [
         {"sku": "SKU-101", "warehouse_zone": "east", "on_hand_qty": 10, "aisle": None},

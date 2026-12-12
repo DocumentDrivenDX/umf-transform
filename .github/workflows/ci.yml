@@ -56,10 +56,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Check conformance, expectations, and profiling against Apache Spark
+      - name: Check SQL, quality, and bootstrap against Apache Spark
         env:
           UMF_TEST_SPARK: apache
         run: >-
           uv run --python 3.12 --all-packages --no-group sail --with pyspark==4.3.0
-          pytest -q tests/test_conformance.py tests/test_spark_quality.py
-          -k 'conformance_suite_end_to_end or all_seven_expectations or spark_native_profiler'
+          pytest -q -m apache_spark

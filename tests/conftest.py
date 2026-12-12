@@ -23,6 +23,7 @@ def spark_session(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
                 SparkSession.builder
                 .master("local[2]")
                 .config("spark.sql.shuffle.partitions", "2")
+                .config("spark.sql.session.timeZone", "UTC")
                 .config("spark.sql.warehouse.dir", str(tmp_path_factory.mktemp("spark-warehouse")))
                 .config("spark.ui.enabled", "false")
                 .getOrCreate()

@@ -58,3 +58,4 @@ max-public-methods = 15
 [tool.pytest.ini_options]
 pythonpath = ["packages/umf-quality/src", "packages/umf-transform/src"]
 testpaths = ["tests"]
+markers = ["apache_spark: rerun scheduled compatibility checks against Apache Spark"]

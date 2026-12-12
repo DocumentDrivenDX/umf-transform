@@ -150,7 +150,7 @@ def _commerce_orders_doc() -> dict[str, Any]:
                         "facets": {
                             "range": {
                                 "min": {"integerToken": "0"},
-                                "max": {"integerToken": "10000000"},
+                                "max": {"integerToken": "2500"},
                                 "minInclusive": True,
                                 "maxInclusive": True,
                             }
@@ -404,18 +404,23 @@ def test_compare_engine_outputs_parity_and_mismatch() -> None:
     assert by_table["orders"].reason == "row content mismatch"
 
 
-def test_run_conformance_suite_end_to_end(tmp_path: Path, spark_session: Any) -> None:
-    artifact_dir = tmp_path / "artifacts"
+@pytest.fixture(scope="module")
+def commerce_artifacts(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    artifact_dir = tmp_path_factory.mktemp("conformance")
     docs = [_commerce_summary_doc(), _commerce_orders_doc(), _commerce_customers_doc()]
     compile_documents(docs, artifact_dir, project_name="commerce_conformance")
+    return artifact_dir
 
+
+@pytest.mark.apache_spark
+def test_run_conformance_suite_end_to_end(commerce_artifacts: Path, spark_session: Any) -> None:
     spark_engine = SparkSqlEngine(spark_session, use_temp_views=True)
     assert isinstance(spark_engine, SqlEngine)
     with pytest.raises(ValueError, match="empty row sequence"):
         spark_engine.register_rows("raw_orders", [])
 
     report = run_conformance_suite(
-        artifact_dir,
+        commerce_artifacts,
         _raw_commerce_inputs(),
         engines={
             "duckdb": DuckDbEngine,
@@ -436,3 +441,53 @@ def test_run_conformance_suite_end_to_end(tmp_path: Path, spark_session: Any) ->
         {"customer_id": "C-1", "tier": "preferred", "signup_date": datetime.date(2026, 1, 15)},
         {"customer_id": "C-2", "tier": "standard", "signup_date": datetime.date(2026, 2, 20)},
     ]
+
+
+def test_conformance_suite_reports_divergence_after_quality_failure(
+    commerce_artifacts: Path,
+) -> None:
+    class AdjustedOrdersEngine(DuckDbEngine):
+        def execute_model(self, node_id: str, sql: str) -> None:
+            super().execute_model(node_id, sql)
+            if node_id == "ingested_orders":
+                super().execute_model(
+                    node_id, "UPDATE ingested_orders SET total_cents = total_cents + 100"
+                )
+
+    engines = {"duckdb": DuckDbEngine, "adjusted_orders": AdjustedOrdersEngine}
+    # The update puts one order above the compiled 2500-cent quality bound.
+    with pytest.raises(ValueError, match="ingested quality check failed for ingested_orders"):
+        run_conformance_suite(commerce_artifacts, _raw_commerce_inputs(), engines)
+    report = run_conformance_suite(
+        commerce_artifacts, _raw_commerce_inputs(), engines, fail_on_quality_error=False
+    )
+    assert report.passed is False
+    assert {m.table_name for m in report.mismatches} == {
+        "ingested_orders",
+        "gold_customer_order_summary",
+    }
+
+
+@pytest.mark.apache_spark
+def test_spark_sql_engine_default_writes_table(
+    spark_session: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = SparkSqlEngine(spark_session)
+    sql = "CREATE OR REPLACE TABLE persisted_orders AS SELECT 'O-1' AS order_id"
+
+    # Sail's catalog accepts replacement CTAS. Apache's default catalog needs a
+    # table provider with replacement support, such as Delta on Databricks.
+    if os.environ.get("UMF_TEST_SPARK") == "apache":
+        from pyspark.errors import AnalysisException
+
+        with pytest.raises(AnalysisException) as exc:
+            engine.execute_model("persisted_orders", sql)
+        assert exc.value.getCondition() == "UNSUPPORTED_FEATURE.TABLE_OPERATION"
+        return
+
+    monkeypatch.chdir(tmp_path)
+    engine.execute_model("persisted_orders", sql)
+    try:
+        assert engine.fetch_rows("persisted_orders") == [{"order_id": "O-1"}]
+    finally:
+        spark_session.sql("DROP TABLE persisted_orders")

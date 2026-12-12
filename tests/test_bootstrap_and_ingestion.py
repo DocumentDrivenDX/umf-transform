@@ -331,6 +331,7 @@ def test_bootstrap_from_duckdb_inspects_schema_and_compiles(tmp_path: Path) -> N
     assert result.stage_reports[0].row_count == 2
 
 
+@pytest.mark.apache_spark
 def test_bootstrap_from_spark_df(tmp_path: Path, spark_session: Any) -> None:
     rows = [
         {

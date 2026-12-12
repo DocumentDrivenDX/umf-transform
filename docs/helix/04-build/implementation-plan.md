@@ -30,7 +30,7 @@ The legacy registration request is already shipped. [CONTRACT-084](https://githu
 
 | Order | Work and rationale | Size / small-model ready | Files and proof |
 |---|---|---|---|
-| 1 | Execute committed SQL and Spark DataFrame tests on real engines. | Small / yes | DuckDB covers the existing artifact runner and ingestion SQL. Sail serves Spark Connect for SQL parity, quality, profiling, and schema bootstrap. The scheduled job repeats three representative tests on Apache Spark. |
+| 1 | Execute committed SQL and Spark DataFrame tests on real engines. | Small / yes | DuckDB covers the existing artifact runner and ingestion SQL. Sail serves Spark Connect for SQL parity, quality, profiling, and schema bootstrap. The scheduled Apache Spark job runs the compatibility marker for SQL, temporal casts, quality, profiling, and schema bootstrap. |
 | 2 | Exercise the released transform contract so output declarations cannot drift from emitted payloads. | Medium / yes | Copy the core and extension schemas into this repo from `umf` git tag `umf-v0.10.18`, recording the tag and each file's SHA-256; add `jsonschema` as a test-only dependency. Add `packages/umf-transform/tests/schemas/umf.schema.json`, `packages/umf-transform/tests/schemas/transform.schema.json`, and a contract test in `tests/test_legacy_migration_and_samples.py` validating the retained-domain fixture, one wrong-scope payload, and one malformed domain map against the pinned schemas. Tests must not use the network. This slice is not built yet. |
 | 3 | Reconcile the supported feature list and limits so users can choose an entry point and engine. | Small / yes | Update `docs/helix/01-frame/prd.md`, `docs/helix/02-design/architecture.md`, `README.md`, and `packages/umf-transform/README.md` after slices 1–2. Check output claims against `test_compile_e2e_emits_ldp_and_gx_suites` and `test_duckdb_end_to_end_committed_artifact_execution`. Replace the unresolved ADR-012 label with the backbone reference. |
 | 4 | Define workbook fidelity so a review cannot silently discard settings users expect to keep. | Medium / no, pending product decision | If a lossless workflow is approved, change `packages/umf-transform/src/umf_transform/excel.py` and `tests/test_excel_roundtrip.py`; prove that a source with delimiter, orderBy, and location plus a curated join survives export and edited import. For the current subset, document the supported fields in slice 3. |
@@ -77,7 +77,14 @@ On Python 3.12, the three affected test files went from 17 tests in 0.84 s to
 15 tests in 2.28 s. The workspace went from 139 collected tests to 137, all
 passing in 4.88 s. The full baseline was collected without execution so the
 full suite ran once. The Python 3.11 covering run passed 25 tests in 5.10 s,
-and the local Apache Spark selection passed three tests in 34.32 s.
+and the initial Apache Spark selection passed three tests in 34.32 s.
+
+The review follow-up adds real suite-level divergence and catalog-write
+coverage, along with date and timestamp parser comparisons. The full suite
+passes 145 tests in 5.43 s, and the Apache Spark marker passes 10 in 55.90 s.
+The tests document the DuckDB adapter's current NULL result for zoned formats
+and Sail's rejection of quoted pattern literals. Apache Spark parses the same
+zoned timestamp successfully.
 
 ## Execution contract
 

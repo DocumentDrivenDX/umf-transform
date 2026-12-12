@@ -27,13 +27,13 @@ Routine tests use DuckDB for committed-artifact and ingestion execution. A local
 [Sail](https://docs.lakesail.com/sail/latest/introduction/getting-started/) server
 uses the Spark Connect client for Spark SQL parity, DataFrame quality checks,
 profiling, and schema bootstrap. This setup needs no JVM. The scheduled CI job
-uses Apache Spark to rerun SQL parity, expectation evaluation, and profiling.
+uses Apache Spark to check SQL parity, temporal parsing, catalog behavior,
+quality, profiling, and schema bootstrap.
 You can reproduce that selection with Java 21 installed locally.
 
 ```bash
 UMF_TEST_SPARK=apache uv run --python 3.12 --all-packages --no-group sail --with pyspark==4.3.0 \
-  pytest -q tests/test_conformance.py tests/test_spark_quality.py \
-  -k 'conformance_suite_end_to_end or all_seven_expectations or spark_native_profiler'
+  pytest -q -m apache_spark
 ```
 
 See the [engine comparison](docs/helix/04-build/implementation-plan.md#test-engine-selection)
