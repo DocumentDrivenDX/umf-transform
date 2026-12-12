@@ -14,7 +14,7 @@
 
 ## Architecture & Boundaries
 
-- **Spec-in-UMF**: Declarative JSON Schemas for `umf.transform` (`0.1.0`) and `umf.quality` (`0.1.0`) live upstream in `DocumentDrivenDX/umf` (`spec/extensions/transform/` and `spec/extensions/quality/`). Operational table lifecycles (`umf.tables`, `CONTRACT-081`) stay in `DocumentDrivenDX/umf`.
+- **Spec-in-UMF**: Declarative JSON Schemas for `umf.transform` (`0.2.0`) and `umf.quality` (`0.1.0`) live upstream in `DocumentDrivenDX/umf` (`spec/extensions/transform/` and `spec/extensions/quality/`). Operational table lifecycles (`umf.tables`, `CONTRACT-081`) stay in `DocumentDrivenDX/umf`.
 - **One-way encapsulation**: `umf_transform.ir` and `umf_transform.schema_facts` are strictly target-agnostic core modules. They MUST NEVER import `umf_transform.emitters` or any `dbt` package. Emitters depend inward on core, never the reverse.
 - **Cleanroom MIT OR Apache-2.0**: Copyright 2026 Synaptiq. Keep all examples, fixtures, and tests strictly domain-independent using fabricated commerce/logistics models (`customers`, `orders`, `line_items`). Never include person names, credentials, or domain-restricted terminology.
 - **No committed build outputs**: Do not commit run outputs, receipts, compiled artifacts, or wheels.

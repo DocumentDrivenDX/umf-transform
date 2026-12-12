@@ -650,7 +650,7 @@ def convert_legacy_tablespec_with_report(
         "umf": "0.10.0",
         "id": f"migrated.{table_name}",
         "vocabularies": {
-            "umf.transform": {"version": "0.1.0"},
+            "umf.transform": {"version": "0.2.0"},
             "umf.quality": {"version": "0.1.0"},
         },
         "modules": [module],

@@ -16,7 +16,7 @@ ddx:
 
 `umf-transform` provides a cleanroom, domain-independent runtime workspace for compiling canonical **UMF 0.10.0** documents into deterministic medallion pipelines (SQL and dbt) alongside portable, Connect-safe data quality suites (`umf-quality`).
 
-All schemas for `umf.transform` (`0.1.0`) and `umf.quality` (`0.1.0`) remain governed in `DocumentDrivenDX/umf`. This repository implements the pure-Python runtime, compiler IR, sibling emitters, quality evaluator, and deterministic artifact spine.
+All schemas for `umf.transform` (`0.2.0`) and `umf.quality` (`0.1.0`) remain governed in `DocumentDrivenDX/umf`. This repository implements the pure-Python runtime, compiler IR, sibling emitters, quality evaluator, and deterministic artifact spine.
 
 ## Problem
 

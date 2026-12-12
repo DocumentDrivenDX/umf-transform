@@ -4,7 +4,7 @@ Declarative medallion pipelines (`umf-transform`) and portable data quality (`um
 
 This repository follows **Option 3 (Spec-in-UMF + One Multi-Package Runtime Workspace)**:
 
-- Declarative extension schemas (`umf.transform` `0.1.0` and `umf.quality` `0.1.0`) and operational table lifecycles (`umf.tables`, `CONTRACT-081`) live upstream in `DocumentDrivenDX/umf`.
+- Declarative extension schemas (`umf.transform` `0.2.0` and `umf.quality` `0.1.0`) and operational table lifecycles (`umf.tables`, `CONTRACT-081`) live upstream in `DocumentDrivenDX/umf`.
 - This `uv` workspace ships two paired Python 3.11+ wheels at one shared version (`0.1.0a1`) under `MIT OR Apache-2.0`.
 
 ## Packages
@@ -57,7 +57,9 @@ uv run umf-transform migrate-tablespec legacy_table.yaml --out canonical.umf.jso
 
 `domainTypes` maps column name to the native `domain_type`. Domain type definitions (descriptions) live in the domain registry, not in the table. Pass `--domain-pack pack.json` to copy the definitions of the types the table uses into `domainTypeDefinitions`. Without it, the migrator warns that the definitions were not supplied. `--domain-pack` may be repeated to merge several packs (a type defined differently by two packs is an error); pack type names must be strings. UMF documents, domain packs and legacy specs are read with YAML 1.2 scalar rules, so `no`, `on`, `yes` and `off` stay strings; only `true` and `false` are booleans (a boolean type name is rejected). A `domain_type` that is blank is ignored, and one that is not a string is reported and not retained. `export-excel` and `import-excel` carry `legacyTableSpec` in an optional `legacy_table_spec` JSON row on the Overview sheet. Nothing in the compiler reads `legacyTableSpec`.
 
-`legacyTableSpec` is not yet part of the `umf.transform` 0.1.0 schema in `DocumentDrivenDX/umf`; it is a local retention member until it is registered upstream (see `AGENTS.md`, Spec-in-UMF).
+Bootstrap, Excel import, and TableSpec migration write `umf.transform` vocabulary `0.2.0`, which registers `legacyTableSpec` at module scope. The document marker remains `umf: "0.10.0"` and `umf.quality` remains `0.1.0`. [UMF v0.10.18 release](https://github.com/DocumentDrivenDX/umf/releases/tag/umf-v0.10.18).
+
+Documents that declare `umf.transform` 0.1.0 still compile, and new documents are written as 0.2.0.
 
 Evaluate a generated or declarative quality suite in pure Python (no Spark driver or warehouse connection required):
 
