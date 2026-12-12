@@ -44,9 +44,13 @@ flowchart LR
   IR --> DBT["umf_transform.emitters.dbt"]
   FACTS --> DBT
   SQL --> DBT
+  IR --> LDP["umf_transform.emitters.ldp"]
+  SQL --> LDP
+  QBASE --> LDP
   IR --> COMPILE["umf_transform.compile"]
   SQL --> COMPILE
   DBT --> COMPILE
+  LDP --> COMPILE
   QBASE --> COMPILE
 ```
 
@@ -60,6 +64,7 @@ flowchart LR
 
 - **Direct SQL emitter (`emitters/sql.py`)**: builds raw-to-ingested cast expressions (honoring `castFormat` and `fallbackFormats` via `COALESCE(TRY_CAST/CAST(...))` patterns) and curated/gold derivation & survivorship SQL (`COALESCE`, joins, group-by, filters) directly from `TableTransformSpec` and `LogicalPlan`.
 - **dbt emitter (`emitters/dbt.py`)**: sibling emitter consuming `LogicalPlan`, `schema_facts`, `adapter`, and shared `emitters.sql` projection helpers to emit `dbt_project.yml`, `models/schema.yml` (with type-faithful `accepted_values` scalars, `relationships` tests, and `unique` tests for single-column record keys), and `models/<node_id>.sql` using `{{ source(...) }}` and `{{ ref(...) }}`.
+- **Databricks LDP emitter (`emitters/ldp.py`)**: sibling emitter producing `pipeline.json` and `ldp/sql/<node_id>.sql` with `CREATE OR REFRESH` datasets and inline `CONSTRAINT ... EXPECT (...) ON VIOLATION` clauses derived from each node's quality suite; it imports only core IR, adapter, shared SQL helpers, and `umf_quality`.
 
 ## Connect-Safe Quality Router
 
@@ -76,5 +81,12 @@ flowchart LR
 1. Parses all input documents via `adapter.parse_documents` and builds a validated, cycle-checked `LogicalPlan`.
 2. Emits deterministic `sql/<node_id>.sql` files in topological order.
 3. Emits a complete `dbt/` project (`dbt_project.yml`, `models/sources.yml`, `models/schema.yml`, `models/<node_id>.sql`).
-4. Synthesizes `quality/<table_name>.json` expectation suites for each stage/model via `umf_quality.baseline`.
-5. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact.
+4. Synthesizes `quality/<table_name>.json` expectation suites and matching `quality/<table_name>.gx.json` Great Expectations exports via `umf_quality.baseline` and `umf_quality.gx_suite`.
+5. Emits a Databricks LDP project (`ldp/pipeline.json` plus `ldp/sql/<node_id>.sql` with inline dataset constraints).
+6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact.
+
+## Entry Points & Execution Surface
+
+`umf_transform.backbone.run_committed_artifacts(artifact_dir, raw_inputs)` consumes only `manifest.json`, committed `sql/*.sql` scripts, and committed `quality/*.json` suites after verifying SHA-256 digests, and executes them through the `SqlEngine` protocol: `DuckDbEngine` by default or `conformance.SparkSqlEngine(session)` for a Spark / Spark Connect session. `run_conformance_suite` replays the same artifacts on two or more named engines and compares canonicalized rows.
+
+The full list of commands and entry functions, their inputs, outputs, and required engines lives in the [What it does](../../../packages/umf-transform/README.md#what-it-does) table; its [Limits](../../../packages/umf-transform/README.md#limits) list states where support stops, including the partial Excel round-trip and the uninterpreted cast options.
