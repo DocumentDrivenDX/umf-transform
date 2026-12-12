@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
-from collections.abc import Mapping, Sequence
+import os
 from pathlib import Path
 from typing import Any
 
@@ -150,7 +150,7 @@ def _commerce_orders_doc() -> dict[str, Any]:
                         "facets": {
                             "range": {
                                 "min": {"integerToken": "0"},
-                                "max": {"integerToken": "10000000"},
+                                "max": {"integerToken": "2500"},
                                 "minInclusive": True,
                                 "maxInclusive": True,
                             }
@@ -311,151 +311,6 @@ def _raw_commerce_inputs() -> dict[str, list[dict[str, Any]]]:
     }
 
 
-class _FakeCommerceSqlEngine:
-    """Cleanroom lightweight fake SqlEngine executing deterministic commerce models."""
-
-    def __init__(self, *, price_offset: int = 0) -> None:
-        self._tables: dict[str, list[dict[str, Any]]] = {}
-        self._price_offset = price_offset
-        self.executed_models: list[tuple[str, str]] = []
-
-    def register_rows(self, table_name: str, rows: Sequence[Mapping[str, Any]]) -> None:
-        self._tables[table_name] = [dict(r) for r in rows]
-
-    def _run_customers(self) -> list[dict[str, Any]]:
-        latest: dict[str, dict[str, Any]] = {}
-        for row in self._tables["raw_customers"]:
-            cid = str(row["customer_id"])
-            prev = latest.get(cid)
-            if prev is None or str(row["_load_ts"]) > str(prev["_load_ts"]):
-                latest[cid] = dict(row)
-        out: list[dict[str, Any]] = []
-        for row in latest.values():
-            raw_date = str(row["signup_date"])
-            parsed = (
-                datetime.datetime.strptime(raw_date, "%m/%d/%Y").date()
-                if "/" in raw_date
-                else datetime.date.fromisoformat(raw_date)
-            )
-            out.append({
-                "customer_id": row["customer_id"],
-                "tier": row["tier"],
-                "signup_date": parsed,
-            })
-        return out
-
-    def _run_orders(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "order_id": str(row["order_id"]),
-                "customer_id": str(row["customer_id"]),
-                "total_cents": int(row["total_cents"]) + self._price_offset,
-            }
-            for row in self._tables["raw_orders"]
-        ]
-
-    def _run_summary(self) -> list[dict[str, Any]]:
-        orders_by_cust: dict[str, list[dict[str, Any]]] = {}
-        for order in self._tables["ingested_orders"]:
-            orders_by_cust.setdefault(str(order["customer_id"]), []).append(order)
-        summary: list[dict[str, Any]] = []
-        for cust in self._tables["ingested_customers"]:
-            cid = str(cust["customer_id"])
-            cust_orders = orders_by_cust.get(cid, [])
-            summary.append({
-                "customer_id": cid,
-                "tier": cust["tier"],
-                "order_count": len(cust_orders),
-                "total_spend_cents": sum(int(o["total_cents"]) for o in cust_orders),
-            })
-        return summary
-
-    def execute_model(self, node_id: str, sql: str) -> None:
-        self.executed_models.append((node_id, sql))
-        if node_id == "customers":
-            self._tables["customers"] = list(self._tables["ingested_customers"])
-        elif node_id == "orders":
-            self._tables["orders"] = list(self._tables["ingested_orders"])
-        elif node_id == "ingested_customers":
-            self._tables[node_id] = self._run_customers()
-        elif node_id == "ingested_orders":
-            self._tables[node_id] = self._run_orders()
-        elif node_id == "gold_customer_order_summary":
-            self._tables[node_id] = self._run_summary()
-
-    def fetch_rows(self, table_name: str) -> list[dict[str, Any]]:
-        return [dict(r) for r in self._tables[table_name]]
-
-
-class _FakeSparkRow:
-    """Minimal Row-like object supporting ``asDict(recursive=True)`` without PySpark."""
-
-    def __init__(self, data: Mapping[str, Any]) -> None:
-        self._data = dict(data)
-
-    def asDict(self, recursive: bool = False) -> dict[str, Any]:  # noqa: N802
-        del recursive
-        return dict(self._data)
-
-
-def _make_df_class(module_name: str) -> type[Any]:
-    """Create a fake DataFrame class with a specific ``__module__`` and zero RDD API."""
-
-    class _MockSparkDataFrame:
-        def __init__(
-            self,
-            rows: Sequence[Mapping[str, Any]],
-            session: _MockSparkSession,
-        ) -> None:
-            self._rows = [
-                r.asDict(recursive=True) if hasattr(r, "asDict") else dict(r) for r in rows
-            ]
-            self._session = session
-            self.columns = sorted({str(k) for r in self._rows for k in r})
-
-        def createOrReplaceTempView(self, name: str) -> None:  # noqa: N802
-            self._session.views[name] = [dict(r) for r in self._rows]
-
-        def collect(self) -> list[_FakeSparkRow]:
-            return [_FakeSparkRow(row) for row in self._rows]
-
-    _MockSparkDataFrame.__module__ = module_name
-    return _MockSparkDataFrame
-
-
-class _MockSparkSession:
-    """Cleanroom mock SparkSession tracking SQL dispatch and temp views without JVM."""
-
-    def __init__(
-        self,
-        *,
-        df_module: str = "pyspark.sql.dataframe",
-        materialized_outputs: Mapping[str, list[dict[str, Any]]] | None = None,
-    ) -> None:
-        self._df_cls = _make_df_class(df_module)
-        self.views: dict[str, list[dict[str, Any]]] = {}
-        self.executed_sql: list[str] = []
-        self._materialized = dict(materialized_outputs or {})
-
-    def createDataFrame(self, rows: Sequence[Mapping[str, Any]]) -> Any:  # noqa: N802
-        return self._df_cls(rows, self)
-
-    def sql(self, statement: str) -> Any:
-        self.executed_sql.append(statement)
-        for name, table_rows in self._materialized.items():
-            if f"TABLE {name} " in statement or f"VIEW {name} " in statement:
-                self.views[name] = [dict(r) for r in table_rows]
-                return self._df_cls(table_rows, self)
-        return self._df_cls([], self)
-
-    def table(self, table_name: str) -> Any:
-        return self._df_cls(self.views[table_name], self)
-
-
-class _FakeSparkFunctions:
-    """Sentinel functions module passed to SparkSqlEngine in JVM-free tests."""
-
-
 def test_canonicalize_rows_determinism() -> None:
     tz_plus_two = datetime.timezone(datetime.timedelta(hours=2))
     rows_a = [
@@ -549,103 +404,90 @@ def test_compare_engine_outputs_parity_and_mismatch() -> None:
     assert by_table["orders"].reason == "row content mismatch"
 
 
-def test_run_conformance_suite_end_to_end(tmp_path: Path) -> None:
-    pytest.importorskip("duckdb")
-
-    artifact_dir = tmp_path / "artifacts"
+@pytest.fixture(scope="module")
+def commerce_artifacts(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    artifact_dir = tmp_path_factory.mktemp("conformance")
     docs = [_commerce_summary_doc(), _commerce_orders_doc(), _commerce_customers_doc()]
     compile_documents(docs, artifact_dir, project_name="commerce_conformance")
+    return artifact_dir
 
-    raw_inputs = _raw_commerce_inputs()
+
+@pytest.mark.apache_spark
+def test_run_conformance_suite_end_to_end(commerce_artifacts: Path, spark_session: Any) -> None:
+    spark_engine = SparkSqlEngine(spark_session, use_temp_views=True)
+    assert isinstance(spark_engine, SqlEngine)
+    with pytest.raises(ValueError, match="empty row sequence"):
+        spark_engine.register_rows("raw_orders", [])
+
     report = run_conformance_suite(
-        artifact_dir,
-        raw_inputs,
+        commerce_artifacts,
+        _raw_commerce_inputs(),
         engines={
-            "duckdb_primary": lambda: DuckDbEngine(":memory:"),
-            "duckdb_secondary": lambda: DuckDbEngine(":memory:"),
-            "fake_engine": lambda: _FakeCommerceSqlEngine(),
+            "duckdb": DuckDbEngine,
+            "spark": lambda: spark_engine,
         },
     )
-
-    assert report.passed is True
-    assert report.engine_names == ("duckdb_primary", "duckdb_secondary", "fake_engine")
+    assert report.passed, report.mismatches
+    assert report.engine_names == ("duckdb", "spark")
     assert report.tables_compared == (
         "gold_customer_order_summary",
         "ingested_customers",
         "ingested_orders",
     )
-    assert report.mismatches == ()
-
-    diverging = run_conformance_suite(
-        artifact_dir,
-        raw_inputs,
-        engines={
-            "duckdb_primary": lambda: DuckDbEngine(":memory:"),
-            "diverging_fake": lambda: _FakeCommerceSqlEngine(price_offset=100),
-        },
-        fail_on_quality_error=False,
-    )
-    assert diverging.passed is False
-    mismatched_tables = {m.table_name for m in diverging.mismatches}
-    assert mismatched_tables == {"gold_customer_order_summary", "ingested_orders"}
+    assert spark_engine.is_connect is (os.environ.get("UMF_TEST_SPARK") != "apache")
+    assert sorted(
+        spark_engine.fetch_rows("ingested_customers"), key=lambda row: row["customer_id"]
+    ) == [
+        {"customer_id": "C-1", "tier": "preferred", "signup_date": datetime.date(2026, 1, 15)},
+        {"customer_id": "C-2", "tier": "standard", "signup_date": datetime.date(2026, 2, 20)},
+    ]
 
 
-def test_spark_sql_engine_dispatch_without_jvm(tmp_path: Path) -> None:
-    pytest.importorskip("duckdb")
+def test_conformance_suite_reports_divergence_after_quality_failure(
+    commerce_artifacts: Path,
+) -> None:
+    class AdjustedOrdersEngine(DuckDbEngine):
+        def execute_model(self, node_id: str, sql: str) -> None:
+            super().execute_model(node_id, sql)
+            if node_id == "ingested_orders":
+                super().execute_model(
+                    node_id, "UPDATE ingested_orders SET total_cents = total_cents + 100"
+                )
 
-    connect_session = _MockSparkSession(df_module="pyspark.sql.connect.dataframe")
-    engine = SparkSqlEngine(
-        connect_session,
-        functions_module=_FakeSparkFunctions(),
-        use_temp_views=True,
-    )
-    assert isinstance(engine, SqlEngine)
-
-    with pytest.raises(ValueError, match="empty row sequence"):
-        engine.register_rows("raw_orders", [])
-
-    engine.register_rows("raw_orders", [{"order_id": "O-1", "total_cents": 1500}])
-    assert engine.is_connect is True
-    assert connect_session.views["raw_orders"] == [{"order_id": "O-1", "total_cents": 1500}]
-
-    engine.execute_model(
-        "ingested_orders",
-        "-- header\nCREATE OR REPLACE TABLE ingested_orders AS SELECT * FROM raw_orders;\n"
-        "CREATE OR REPLACE VIEW orders AS SELECT * FROM ingested_orders;\n",
-    )
-    assert len(connect_session.executed_sql) == 2
-    assert "CREATE OR REPLACE TEMPORARY VIEW ingested_orders" in connect_session.executed_sql[0]
-    assert connect_session.executed_sql[1].startswith("CREATE OR REPLACE TEMPORARY VIEW orders")
-
-    fetched = engine.fetch_rows("raw_orders")
-    assert fetched == [{"order_id": "O-1", "total_cents": 1500}]
-
-    # End-to-end conformance pairing DuckDB against SparkSqlEngine(mock_session)
-    artifact_dir = tmp_path / "artifacts"
-    docs = [_commerce_summary_doc(), _commerce_orders_doc(), _commerce_customers_doc()]
-    compile_documents(docs, artifact_dir, project_name="commerce_spark_parity")
-    raw_inputs = _raw_commerce_inputs()
-
-    duck_ref = DuckDbEngine(":memory:")
-    from umf_transform.backbone import run_committed_artifacts
-
-    baseline = run_committed_artifacts(artifact_dir, raw_inputs, engine=duck_ref)
-    duck_ref.close()
-
-    classic_mock = _MockSparkSession(
-        df_module="pyspark.sql.dataframe",
-        materialized_outputs=baseline.table_rows,
-    )
+    engines = {"duckdb": DuckDbEngine, "adjusted_orders": AdjustedOrdersEngine}
+    # The update puts one order above the compiled 2500-cent quality bound.
+    with pytest.raises(ValueError, match="ingested quality check failed for ingested_orders"):
+        run_conformance_suite(commerce_artifacts, _raw_commerce_inputs(), engines)
     report = run_conformance_suite(
-        artifact_dir,
-        raw_inputs,
-        engines={
-            "duckdb": lambda: DuckDbEngine(":memory:"),
-            "spark_mock": lambda: SparkSqlEngine(
-                classic_mock,
-                functions_module=_FakeSparkFunctions(),
-            ),
-        },
+        commerce_artifacts, _raw_commerce_inputs(), engines, fail_on_quality_error=False
     )
-    assert report.passed is True
-    assert len(classic_mock.executed_sql) >= 3
+    assert report.passed is False
+    assert {m.table_name for m in report.mismatches} == {
+        "ingested_orders",
+        "gold_customer_order_summary",
+    }
+
+
+@pytest.mark.apache_spark
+def test_spark_sql_engine_default_writes_table(
+    spark_session: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = SparkSqlEngine(spark_session)
+    sql = "CREATE OR REPLACE TABLE persisted_orders AS SELECT 'O-1' AS order_id"
+
+    # Sail's catalog accepts replacement CTAS. Apache's default catalog needs a
+    # table provider with replacement support, such as Delta on Databricks.
+    if os.environ.get("UMF_TEST_SPARK") == "apache":
+        from pyspark.errors import AnalysisException
+
+        with pytest.raises(AnalysisException) as exc:
+            engine.execute_model("persisted_orders", sql)
+        assert exc.value.getCondition() == "UNSUPPORTED_FEATURE.TABLE_OPERATION"
+        return
+
+    monkeypatch.chdir(tmp_path)
+    engine.execute_model("persisted_orders", sql)
+    try:
+        assert engine.fetch_rows("persisted_orders") == [{"order_id": "O-1"}]
+    finally:
+        spark_session.sql("DROP TABLE persisted_orders")

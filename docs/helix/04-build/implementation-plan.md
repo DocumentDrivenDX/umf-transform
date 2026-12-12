@@ -30,10 +30,61 @@ The legacy registration request is already shipped. [CONTRACT-084](https://githu
 
 | Order | Work and rationale | Size / small-model ready | Files and proof |
 |---|---|---|---|
-| 1 | Repair Spark conformance test input. The scheduled Spark job fails on every scheduled run today because the fake DataFrame calls `dict(row)` when installed PySpark supplies tuple-like `Row` objects; pull request checks do not run this job. | Small / yes | Done in this branch. In `tests/test_conformance.py`, the fake accepts mappings and uses `asDict(recursive=True)` for Spark rows. The conformance and Spark quality tests pass with and without PySpark. |
+| 1 | Execute committed SQL and Spark DataFrame tests on real engines. | Small / yes | DuckDB covers the existing artifact runner and ingestion SQL. Sail serves Spark Connect for SQL parity, quality, profiling, and schema bootstrap. The scheduled Apache Spark job runs the compatibility marker for SQL, temporal casts, quality, profiling, and schema bootstrap. |
 | 2 | Exercise the released transform contract so output declarations cannot drift from emitted payloads. | Medium / yes | Copy the core and extension schemas into this repo from `umf` git tag `umf-v0.10.18`, recording the tag and each file's SHA-256; add `jsonschema` as a test-only dependency. Add `packages/umf-transform/tests/schemas/umf.schema.json`, `packages/umf-transform/tests/schemas/transform.schema.json`, and a contract test in `tests/test_legacy_migration_and_samples.py` validating the retained-domain fixture, one wrong-scope payload, and one malformed domain map against the pinned schemas. Tests must not use the network. This slice is not built yet. |
 | 3 | Reconcile the supported feature list and limits so users can choose an entry point and engine. | Small / yes | Update `docs/helix/01-frame/prd.md`, `docs/helix/02-design/architecture.md`, `README.md`, and `packages/umf-transform/README.md` after slices 1–2. Check output claims against `test_compile_e2e_emits_ldp_and_gx_suites` and `test_duckdb_end_to_end_committed_artifact_execution`. Replace the unresolved ADR-012 label with the backbone reference. |
 | 4 | Define workbook fidelity so a review cannot silently discard settings users expect to keep. | Medium / no, pending product decision | If a lossless workflow is approved, change `packages/umf-transform/src/umf_transform/excel.py` and `tests/test_excel_roundtrip.py`; prove that a source with delimiter, orderBy, and location plus a curated join survives export and edited import. For the current subset, document the supported fields in slice 3. |
+
+## Test engine selection
+
+The probe ran on forseti under Python 3.12 on x86-64 Linux with four CPUs. First
+query includes imports, startup, and `SELECT 1`. Total covers a tiny workload with
+window deduplication, a join and aggregate, temp views, formatted dates and
+timestamps, invalid casts, and DataFrame predicates and profiling operations
+where available. Installed sizes include the dependencies used by each probe
+and exclude the Python interpreter. Wheel availability comes from release
+files for Python 3.11 and 3.12.
+
+| Engine | First query / total | Installed MiB | Linux / macOS wheels | Licence | Result |
+|---|---:|---:|---|---|---|
+| Sail 0.8.0 and Spark Connect client 4.3.0 | 0.83 / 0.98 s | 499 | Sail wheels on x86-64 and ARM64 for both OSes. The universal Python client builds from a source archive. | Apache-2.0 | Ran temp-view SQL, window deduplication, joins, aggregates, `TRY_CAST`, and formatted timestamp fallback. Spark Connect ran filters, set and regex predicates, null and distinct counts, min/max, samples, and schema inspection. Sail lacks `TRY_TO_DATE`. [Sail](https://pypi.org/project/pysail/0.8.0/) · [client](https://pypi.org/project/pyspark-client/4.3.0/) |
+| DuckDB 2.0.1 SQL | 0.15 / 0.16 s | 67 | x86-64 and ARM64 on both OSes | MIT | Retain for committed artifacts and ingestion. The existing DuckDB adapter translates Spark-style formatted casts. [DuckDB](https://pypi.org/project/duckdb/2.0.1/) |
+| DuckDB 2.0.1 Spark API | 0.25 / 0.72 s | 67 | Same DuckDB wheel | MIT | Can register and filter DataFrames, but lacks `DataFrame.agg` for profiling. [DuckDB](https://pypi.org/project/duckdb/2.0.1/) |
+| SQLFrame 4.11.1 with DuckDB | 0.46 / 0.84 s | 168 | Universal Python wheel plus DuckDB wheels | MIT | Passed the DataFrame probe. The SQL translator passed ordinary formatted casts, but the emitted `TRY_TO_TIMESTAMP` fallback failed on DuckDB. [SQLFrame](https://pypi.org/project/sqlframe/4.11.1/) |
+| DataFusion 55.0.0 | 0.47 / 0.49 s | 286 | x86-64 and ARM64 on both OSes | Apache-2.0 | Passed the window, join and aggregate query and `TRY_CAST`. Lacks temporary views and Spark-format parsing in this probe. [DataFusion](https://pypi.org/project/datafusion/55.0.0/) |
+| Embedded PostgreSQL via pgserver 0.1.4 and Psycopg 3.3.10 | 0.86 / 0.87 s | 41 | Linux x86-64 and macOS x86-64/ARM64 for pgserver | Apache-2.0 for pgserver, PostgreSQL for server, LGPL-3.0 for driver | Passed the window, join and aggregate query and temp views. Rejects the emitted `TRY_CAST` syntax. [pgserver](https://pypi.org/project/pgserver/0.1.4/) · [Psycopg](https://pypi.org/project/psycopg/3.3.10/) |
+
+Sail is the only probed option that ran both the quality DataFrame calls through
+Spark Connect and the adapted Spark SQL. DuckDB remains the reference for the
+existing portable artifact runner. The existing `SqlEngine` protocol,
+`DuckDbEngine` and `SparkSqlEngine` already support caller-supplied engines.
+
+The scripted SQL engine returned rows based on model names, so invalid emitted
+SQL could pass. The Spark session, DataFrame, and Row imitations echoed DuckDB
+outputs and skipped planning, schema inference, temp-view resolution and actual
+Row conversion. The quality and bootstrap imitations also supplied Python
+predicates, aggregates and schema metadata. The tests now use real Spark
+operations and schemas. Row-level mismatch reporting still has direct coverage
+using fabricated input data.
+
+The old SQL used `TRY_TO_DATE`, which Sail rejects and older Spark versions
+lack. Formatted dates now try each format with `TRY_TO_TIMESTAMP`, then cast the
+first non-null result to `DATE`. The committed commerce artifacts verify both
+the primary and fallback date formats on DuckDB, Sail and Apache Spark.
+[Spark SQL built-in functions](https://spark.apache.org/docs/4.1.4/api/sql/index.html)
+
+On Python 3.12, the three affected test files went from 17 tests in 0.84 s to
+15 tests in 2.28 s. The workspace went from 139 collected tests to 137, all
+passing in 4.88 s. The full baseline was collected without execution so the
+full suite ran once. The Python 3.11 covering run passed 25 tests in 5.10 s,
+and the initial Apache Spark selection passed three tests in 34.32 s.
+
+The review follow-up adds real suite-level divergence and catalog-write
+coverage, along with date and timestamp parser comparisons. The full suite
+passes 145 tests in 5.43 s, and the Apache Spark marker passes 10 in 55.90 s.
+The tests document the DuckDB adapter's current NULL result for zoned formats
+and Sail's rejection of quoted pattern literals. Apache Spark parses the same
+zoned timestamp successfully.
 
 ## Execution contract
 
@@ -41,7 +92,7 @@ Use local commits and a different-model review. Run slice-specific tests while e
 
 ## Continuation evidence
 
-The local alignment writes `umf.transform` 0.2.0 from bootstrap, migration, and Excel import. Existing compiler inputs declaring 0.1.0 remain usable. The package version stays 0.1.0a1. Slice 1 is done in this branch; slice 2 remains. See the [failed scheduled job](https://github.com/DocumentDrivenDX/umf-transform/actions/runs/48892852457/job/150363647277).
+The local alignment writes `umf.transform` 0.2.0 from bootstrap, migration, and Excel import. Existing compiler inputs declaring 0.1.0 remain usable. The package version stays 0.1.0a1. The real-engine checks replace the imitation that failed in the [previous scheduled job](https://github.com/DocumentDrivenDX/umf-transform/actions/runs/48892852457/job/150363647277).
 
 ## Validation plan
 

@@ -23,6 +23,24 @@ uv run ruff check . && uv run ruff format --check .
 uv run pytest -q
 ```
 
+Routine tests use DuckDB for committed-artifact and ingestion execution. A local
+[Sail](https://docs.lakesail.com/sail/latest/introduction/getting-started/) server
+uses the Spark Connect client for Spark SQL parity, DataFrame quality checks,
+profiling, and schema bootstrap. This setup needs no JVM. The scheduled CI job
+uses Apache Spark to check SQL parity, temporal parsing, catalog behavior,
+quality, profiling, and schema bootstrap.
+You can reproduce that selection with Java 21 installed locally.
+
+```bash
+UMF_TEST_SPARK=apache uv run --python 3.12 --all-packages --no-group sail --with pyspark==4.3.0 \
+  pytest -q -m apache_spark
+```
+
+See the [engine comparison](docs/helix/04-build/implementation-plan.md#test-engine-selection)
+for the measured tradeoffs. To execute compiled models from Python with a Spark
+or Spark Connect session, pass `engine=SparkSqlEngine(session, use_temp_views=True)`
+to `run_committed_artifacts`. The adapter is available from `umf_transform`.
+
 Compile canonical UMF 0.10.0 documents into deterministic SQL, dbt, Databricks LDP, quality suites (native + GX JSON), and a SHA-256 `manifest.json`, then execute only the committed artifacts via the DuckDB backbone:
 
 ```python

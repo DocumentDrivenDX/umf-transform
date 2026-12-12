@@ -37,11 +37,11 @@ def _temporal_cast_sql(
     scalar_type: str,
     formats: list[str],
 ) -> str:
-    fn = "TRY_TO_DATE" if scalar_type == "date" else "TRY_TO_TIMESTAMP"
-    if len(formats) == 1:
-        return f"{fn}({src}, '{formats[0]}')"
-    attempts = ", ".join(f"{fn}({src}, '{fmt}')" for fmt in formats)
-    return f"COALESCE({attempts})"
+    # Both Spark and Sail can try each format without aborting on a mismatch.
+    escaped_formats = [fmt.replace("'", "''") for fmt in formats]
+    attempts = [f"TRY_TO_TIMESTAMP({src}, '{fmt}')" for fmt in escaped_formats]
+    parsed = attempts[0] if len(attempts) == 1 else f"COALESCE({', '.join(attempts)})"
+    return f"CAST({parsed} AS DATE)" if scalar_type == "date" else parsed
 
 
 def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> str:
