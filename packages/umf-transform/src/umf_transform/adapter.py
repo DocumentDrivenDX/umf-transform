@@ -17,13 +17,60 @@ from umf_transform.ir import LogicalPlan, NodeRole, PlanNode
 
 
 @dataclass(frozen=True)
+class OrderByEntry:
+    """One ``orderBy`` entry, following SQL ``ORDER BY`` semantics.
+
+    ``asc`` keeps the smallest value, ``desc`` the largest. ``nulls`` places NULLs
+    first or last in that order; the first row under the order wins.
+    """
+
+    column: str
+    direction: str = "desc"
+    nulls: str = "last"
+
+    def sql(self) -> str:
+        """Render as an explicit SQL ``ORDER BY`` term."""
+        return f"{self.column} {self.direction.upper()} NULLS {self.nulls.upper()}"
+
+
+def _parse_order_entry(item: Any, context: str) -> OrderByEntry:
+    if isinstance(item, str):
+        if not item.strip():
+            raise ValueError(f"{context}: empty column name")
+        return OrderByEntry(item.strip())
+    if not isinstance(item, Mapping):
+        raise ValueError(f"{context}: entry must be a column name or an object")
+    unknown = sorted(set(item) - {"column", "direction", "nulls"})
+    if unknown:
+        raise ValueError(f"{context}: unknown key(s) {', '.join(unknown)}")
+    column = item.get("column")
+    if not isinstance(column, str) or not column.strip():
+        raise ValueError(f"{context}: entry needs a non-empty 'column'")
+    direction = str(item.get("direction", "desc")).lower()
+    nulls = str(item.get("nulls", "last")).lower()
+    if direction not in {"asc", "desc"}:
+        raise ValueError(f"{context}: direction must be asc or desc, got {direction!r}")
+    if nulls not in {"first", "last"}:
+        raise ValueError(f"{context}: nulls must be first or last, got {nulls!r}")
+    return OrderByEntry(column.strip(), direction, nulls)
+
+
+def parse_order_by(raw: Any, *, context: str = "orderBy") -> tuple[OrderByEntry, ...]:
+    """Parse an ``orderBy`` list; a bare string entry names a column with the defaults."""
+    if raw is None:
+        return ()
+    items = [raw] if isinstance(raw, (str, Mapping)) else list(raw)
+    return tuple(_parse_order_entry(item, context) for item in items)
+
+
+@dataclass(frozen=True)
 class SourceSpec:
     """Landing source descriptor for an ingested table."""
 
     relation: str
     kind: str = "delimited"
     mode: str = "snapshot"
-    order_by: tuple[str, ...] = ("_load_ts",)
+    order_by: tuple[OrderByEntry, ...] = ()
     external: bool = True
 
 
@@ -192,7 +239,9 @@ def _parse_source(ext: Mapping[str, Any], table_name: str, role: NodeRole) -> So
         relation=str(src.get("relation") or src.get("location") or f"raw_{table_name}"),
         kind=str(src.get("kind") or "delimited").lower(),
         mode=mode,
-        order_by=tuple(src.get("orderBy") or ingestion.get("orderBy") or ("_load_ts",)),
+        order_by=parse_order_by(
+            src.get("orderBy") or ingestion.get("orderBy"), context=f"{table_name}: orderBy"
+        ),
         external=bool(src.get("external", True)),
     )
 
@@ -381,6 +430,11 @@ def parse_transform_document(
     base_table = str(ext["baseTable"]) if ext.get("baseTable") else None
     deps = _collect_dependencies(ext, base_table, joins)
 
+    primary_key = _extract_primary_key(record, module)
+    source = _parse_source(ext, table_name, role)
+    if source is not None and source.mode == "incremental" and not primary_key:
+        raise ValueError(f"{table_name}: merge ingestion requires a declared primary key")
+
     return TableTransformSpec(
         table_name=table_name,
         node_id=node_id,
@@ -388,9 +442,9 @@ def parse_transform_document(
         document_id=document_id,
         module_id=str(module["id"]),
         record_name=record_name,
-        primary_key=_extract_primary_key(record, module),
+        primary_key=primary_key,
         columns=_parse_columns(fields, ext, context=role.value),
-        source=_parse_source(ext, table_name, role),
+        source=source,
         dependencies=deps,
         joins=joins,
         base_table=base_table,

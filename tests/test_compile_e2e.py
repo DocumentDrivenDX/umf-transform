@@ -364,7 +364,7 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
         "TRY_TO_TIMESTAMP(signup_date, 'MM/dd/yyyy')) AS DATE)"
     )
     assert expected_cast in cust_sql
-    assert "ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY _load_ts DESC)" in cust_sql
+    assert "RANK() OVER (PARTITION BY customer_id ORDER BY _load_ts DESC NULLS LAST)" in cust_sql
 
     gold_sql = (out1 / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
     assert "COALESCE(c.tier, 'standard') AS preferred_tier" in gold_sql

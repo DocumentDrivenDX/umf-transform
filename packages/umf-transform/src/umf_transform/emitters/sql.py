@@ -75,19 +75,58 @@ def render_ingested_select_sql(
     if not has_dedup or spec.source is None:
         return f"SELECT\n{select_body}\nFROM {from_relation}"
 
-    pk_cols = ", ".join(spec.primary_key)
-    order_cols = ", ".join(f"{col} DESC" for col in spec.source.order_by)
+    return _render_merge_select(spec, select_body, from_relation)
+
+
+def _render_merge_select(spec: TableTransformSpec, select_body: str, from_relation: str) -> str:
+    """One row per key in a batch, failing the statement on bad keys or undecided ties."""
+    assert spec.source is not None
+    by_name = {col.name: col for col in spec.columns}
+    pk = list(spec.primary_key)
+    order = spec.source.order_by
+    # An orderBy column that is not an output column is read raw from the source.
+    extras = [e.column for e in order if spec.columns and e.column not in by_name]
+    typed_body = ",\n".join([select_body, *(f"    {c} AS {c}" for c in extras)])
     col_names = ", ".join(col.name for col in spec.columns) if spec.columns else "*"
+
+    bad: list[str] = []
+    for key in pk:
+        bad.append(f"{key} IS NULL")
+        col = by_name.get(key)
+        if col is None or sql_type_for(col) == "STRING":
+            bad.append(f"CAST({key} AS STRING) = ''")
+    pk_cols = ", ".join(pk)
+    if order:
+        order_sql = ", ".join(e.sql() for e in order)
+        order_cols = ", ".join(e.column for e in order)
+        rank = f"RANK() OVER (PARTITION BY {pk_cols} ORDER BY {order_sql})"
+        ties = f"COUNT(*) OVER (PARTITION BY {pk_cols}, {order_cols})"
+    else:
+        rank = "1"
+        ties = f"COUNT(*) OVER (PARTITION BY {pk_cols})"
+    node = spec.node_id
     return (
         "WITH typed AS (\n"
         "    SELECT\n"
-        f"{select_body},\n"
-        f"        ROW_NUMBER() OVER (PARTITION BY {pk_cols} ORDER BY {order_cols}) AS _rn\n"
+        f"{typed_body}\n"
         f"    FROM {from_relation}\n"
+        "),\n"
+        "ranked AS (\n"
+        f"    SELECT {col_names},\n"
+        f"        ({' OR '.join(bad)}) AS _key_bad,\n"
+        f"        {rank} AS _rk,\n"
+        f"        {ties} AS _ties\n"
+        "    FROM typed\n"
         ")\n"
         f"SELECT {col_names}\n"
-        "FROM typed\n"
-        "WHERE _rn = 1"
+        "FROM ranked\n"
+        "WHERE _rk = 1 AND CASE\n"
+        f"    WHEN _key_bad THEN raise_error('{node}: NULL or empty primary key value after casting"
+        f" ({', '.join(pk)})')\n"
+        f"    WHEN _ties > 1 THEN raise_error('{node}: duplicate key in one batch not decided by"
+        " orderBy')\n"
+        "    ELSE TRUE\n"
+        "END"
     )
 
 

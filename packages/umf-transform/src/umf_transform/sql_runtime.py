@@ -63,6 +63,7 @@ _ZONE_FORMAT_RE = re.compile("|".join(_ZONE_FORMAT_TOKENS))
 _ZONE_LETTERS_MESSAGE = (
     "supported zone pattern letters: X, XX, XXX, XXXX, x, xx, xxx, xxxx, Z, ZZ, ZZZ"
 )
+_RAISE_ERROR_RE = re.compile(r"\braise_error\s*\(", re.IGNORECASE)
 _STRING_TYPE_RE = re.compile(r"\bSTRING\b", re.IGNORECASE)
 _TEMPORAL_FN_RE = re.compile(r"\b(TRY_TO_DATE|TRY_TO_TIMESTAMP)\s*\(", re.IGNORECASE)
 
@@ -286,6 +287,7 @@ def _adapt_temporal_call(fn_name: str, args: list[str]) -> str:
 
 def _replace_string_keyword(chunk: str) -> str:
     """Replace SQL ``STRING`` type keyword with ``VARCHAR`` in an unquoted/uncommented span."""
+    chunk = _RAISE_ERROR_RE.sub("error(", chunk)
     return _STRING_TYPE_RE.sub("VARCHAR", chunk)
 
 
