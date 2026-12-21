@@ -39,7 +39,7 @@ umf-quality = { workspace = true }
 target-version = "py311"
 preview = true
 line-length = 100
-extend-exclude = ["*.md"]
+extend-exclude = ["*.md", "scripts/check-comments.py"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "C901", "PLR0911", "PLR0912", "PLR0915", "PLR0904"]
