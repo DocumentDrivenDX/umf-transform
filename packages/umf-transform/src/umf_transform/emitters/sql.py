@@ -84,7 +84,6 @@ def _render_merge_select(spec: TableTransformSpec, select_body: str, from_relati
     by_name = {col.name: col for col in spec.columns}
     pk = list(spec.primary_key)
     order = spec.source.order_by
-    # An orderBy column that is not an output column is read raw from the source.
     extras = [e.column for e in order if spec.columns and e.column not in by_name]
     typed_body = ",\n".join([select_body, *(f"    {c} AS {c}" for c in extras)])
     col_names = ", ".join(col.name for col in spec.columns) if spec.columns else "*"

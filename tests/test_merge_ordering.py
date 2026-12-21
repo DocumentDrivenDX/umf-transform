@@ -205,3 +205,47 @@ def test_merge_without_primary_key_is_a_compile_error(tmp_path: Path) -> None:
 def test_bad_order_by_entry_is_rejected(tmp_path: Path, entry: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="orderBy"):
         compile_documents([_doc([entry])], tmp_path / "c", project_name="p")
+
+
+def test_empty_string_key_fails(tmp_path: Path) -> None:
+    rows = [_row("1", "a", "1"), _row("2", "", "1")]
+    with pytest.raises(Exception, match="NULL or empty primary key"):
+        _run(tmp_path, _doc(["seen_at"], key="label"), rows)
+
+
+def test_non_empty_string_key_passes(tmp_path: Path) -> None:
+    rows = [_row("1", "a", "1"), _row("2", "b", "1")]
+    assert _run(tmp_path, _doc(["seen_at"], key="label"), rows) == {"1": "a", "2": "b"}
+
+
+def _emitted(tmp_path: Path, doc: dict[str, Any]) -> dict[str, str]:
+    out = tmp_path / "compiled"
+    compile_documents([doc], out, project_name="items_pipe")
+    return {
+        "dbt": (out / "dbt/models/ingested_items.sql").read_text(),
+        "ldp": (out / "ldp/sql/ingested_items.sql").read_text(),
+    }
+
+
+@pytest.mark.parametrize("target", ["dbt", "ldp"])
+def test_emitters_render_ordering_and_key_checks(tmp_path: Path, target: str) -> None:
+    order = [{"column": "seen_at", "direction": "asc", "nulls": "first"}, "rev"]
+    text = _emitted(tmp_path, _doc(order))[target]
+    assert (
+        "RANK() OVER (PARTITION BY item_id ORDER BY seen_at ASC NULLS FIRST, rev DESC NULLS LAST)"
+        in text
+    )
+    assert "COUNT(*) OVER (PARTITION BY item_id, seen_at, rev) AS _ties" in text
+    assert "(item_id IS NULL) AS _key_bad" in text
+    assert "WHEN _key_bad THEN raise_error('ingested_items: NULL or empty primary key" in text
+    assert "WHEN _ties > 1 THEN raise_error('ingested_items: duplicate key in one batch" in text
+
+
+@pytest.mark.parametrize("target", ["dbt", "ldp"])
+def test_emitters_check_empty_string_keys_and_unordered_batches(
+    tmp_path: Path, target: str
+) -> None:
+    text = _emitted(tmp_path, _doc(None, key="label"))[target]
+    assert "(label IS NULL OR CAST(label AS STRING) = '') AS _key_bad" in text
+    assert "1 AS _rk" in text
+    assert "COUNT(*) OVER (PARTITION BY label) AS _ties" in text

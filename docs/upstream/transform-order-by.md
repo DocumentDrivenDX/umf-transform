@@ -24,7 +24,9 @@ accepts the richer form below; the schema in `DocumentDrivenDX/umf`
 ```
 
 Use `{"type": "array", "items": {"$ref": "#/$defs/orderByEntry"}}` for both
-`source.orderBy` and `ingestionSpec.orderBy`.
+`source.orderBy` and `ingestionSpec.orderBy`. `umf-transform` also accepts a bare string or a
+single object in place of the array, trims column names, and reads `direction` and `nulls`
+case-insensitively; the schema may keep to the stricter form above.
 
 Description text for the schema:
 
@@ -39,3 +41,7 @@ Description text for the schema:
 
 Also for `ingestionSpec`: `mode: merge` requires a declared primary key; after casting, a
 NULL or empty key value, or a failed cast on a key column, fails the run.
+
+In Databricks LDP the duplicate-key rule applies per micro-batch: the dataset is a streaming
+table, so rows of one key arriving in different micro-batches are not compared with each other.
+The dbt and DuckDB runs evaluate the whole landing relation as one batch.
