@@ -204,6 +204,21 @@ def test_join_without_alias_renders_without_as() -> None:
     assert "LEFT JOIN orders ON a = b" in sql
 
 
+def test_no_alias_keeps_qualifiers_in_scope_after_relation_rewrite() -> None:
+    doc = _summary_doc({"table": "orders", "on": "customers.customer_id = orders.customer_id"})
+    doc["modules"][0]["extensions"]["umf.transform"].pop("baseAlias")
+    spec = parse_transform_document(doc)
+    assert spec.base_alias is None
+    assert spec.joins[0].alias is None
+
+    resolved = {"customers": "ingested_customers", "orders": "ingested_orders"}
+    sql = render_curated_select_sql(spec, relation_resolver=resolved.__getitem__)
+    assert "FROM ingested_customers AS customers" in sql
+    assert (
+        "LEFT JOIN ingested_orders AS orders ON customers.customer_id = orders.customer_id" in sql
+    )
+
+
 def test_join_spec_enforces_invariants_for_programmatic_callers() -> None:
     with pytest.raises(ValueError, match="requires an 'on' condition"):
         JoinSpec(table="orders", alias="o")

@@ -105,6 +105,15 @@ def _survivorship_expr_map(spec: TableTransformSpec) -> dict[str, str]:
     return out
 
 
+def _resolved_relation(ref: str, original: str, alias: str | None) -> str:
+    if alias:
+        return f"{ref} AS {alias}"
+    if ref != original:
+        # Keep qualifiers in 'on'/expressions usable after a physical-name rewrite.
+        return f"{ref} AS {original}"
+    return ref
+
+
 def render_curated_select_sql(
     spec: TableTransformSpec,
     *,
@@ -122,12 +131,12 @@ def render_curated_select_sql(
         spec.dependencies[0] if spec.dependencies else spec.table_name
     )
     base_ref = relation_resolver(base_source)
-    from_clause = f"FROM {base_ref} AS {spec.base_alias}" if spec.base_alias else f"FROM {base_ref}"
+    from_clause = f"FROM {_resolved_relation(base_ref, base_source, spec.base_alias)}"
 
     lines = [f"SELECT\n{select_body}", from_clause]
     for join in spec.joins:
         join_ref = relation_resolver(join.table)
-        target = f"{join_ref} AS {join.alias}" if join.alias else join_ref
+        target = _resolved_relation(join_ref, join.table, join.alias)
         clause = f"{join.join_type} JOIN {target}"
         if join.on:
             clause = f"{clause} ON {join.on}"
