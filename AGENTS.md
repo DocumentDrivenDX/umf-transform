@@ -5,6 +5,13 @@
 - `packages/umf-quality` (`umf-quality`, import `umf_quality`): declarative baseline generation, staged expectation evaluation, and Connect-safe / pure-Python profiling.
 - `packages/umf-transform` (`umf-transform`, import `umf_transform`): target-agnostic pipeline IR, canonical UMF 0.10.0 adapter, sibling SQL and dbt emitters, and deterministic compile orchestrator.
 
+## Comment and suppression contract
+
+- Comments are only for URL-backed external quirks, Rust `// SAFETY:`, and `@covers`, ADR, CONTRACT, or TD references where non-obvious.
+- Public API docs are allowed for externally consumed libraries, alongside license headers and build directives.
+- Every suppression carries a reason.
+- No history, bead IDs, review findings, dividers, commented-out code, or unlinked TODOs.
+
 ## Commands
 
 - Setup: `uv sync --all-packages`
