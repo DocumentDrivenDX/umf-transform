@@ -19,6 +19,7 @@ from typing import Any
 
 from umf_quality.spark_executor import is_connect_dataframe, select_spark_functions
 from umf_transform.backbone import run_committed_artifacts
+from umf_transform.provenance import PROVENANCE_COLUMNS
 from umf_transform.sql_runtime import SqlEngine, split_sql_statements
 
 _CREATE_TABLE_OR_VIEW_RE = re.compile(
@@ -298,12 +299,22 @@ class SparkSqlEngine:
             msg = f"cannot register empty row sequence for table {table_name!r}"
             raise ValueError(msg)
         normalized = _normalize_input_rows(rows)
+        null_cols = [
+            (name, sql_type)
+            for name, sql_type in PROVENANCE_COLUMNS
+            if name in normalized[0] and all(row[name] is None for row in normalized)
+        ]
+        normalized = [
+            {k: v for k, v in row.items() if k not in dict(null_cols)} for row in normalized
+        ]
         if importlib.util.find_spec("pyspark") is not None:
             row_cls = importlib.import_module("pyspark.sql").Row
             payload: list[Any] = [row_cls(**item) for item in normalized]
         else:
             payload = normalized
         df = self._spark.createDataFrame(payload)
+        if null_cols:
+            df = df.selectExpr("*", *(f"CAST(NULL AS {t}) AS {n}" for n, t in null_cols))
         self._track_dataframe(df)
         df.createOrReplaceTempView(table_name)
 

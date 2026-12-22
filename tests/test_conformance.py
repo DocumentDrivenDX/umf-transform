@@ -435,12 +435,12 @@ def test_run_conformance_suite_end_to_end(commerce_artifacts: Path, spark_sessio
         "ingested_orders",
     )
     assert spark_engine.is_connect is (os.environ.get("UMF_TEST_SPARK") != "apache")
-    assert sorted(
-        spark_engine.fetch_rows("ingested_customers"), key=lambda row: row["customer_id"]
-    ) == [
+    rows = sorted(spark_engine.fetch_rows("ingested_customers"), key=lambda r: r["customer_id"])
+    assert [{k: v for k, v in r.items() if not k.startswith("meta_")} for r in rows] == [
         {"customer_id": "C-1", "tier": "preferred", "signup_date": datetime.date(2026, 1, 15)},
         {"customer_id": "C-2", "tier": "standard", "signup_date": datetime.date(2026, 2, 20)},
     ]
+    assert {v for r in rows for k, v in r.items() if k.startswith("meta_")} == {None}
 
 
 def test_conformance_suite_reports_divergence_after_quality_failure(
