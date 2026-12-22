@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import datetime
 import hashlib
+import io
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,12 @@ def with_provenance(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [{**{name: None for name, _ in PROVENANCE_COLUMNS}, **row} for row in rows]
 
 
+def _naive_utc(stamp: datetime.datetime) -> datetime.datetime:
+    if stamp.tzinfo is not None:
+        return stamp.astimezone(datetime.UTC).replace(tzinfo=None)
+    return stamp
+
+
 def read_delimited_file(
     path: Path | str,
     *,
@@ -48,16 +55,19 @@ def read_delimited_file(
 
     The checksum is the SHA-256 of the file bytes, the offset is the zero-based
     data row position, the snapshot time is the file modification time, and
-    *load_dt* (default: now, UTC) is shared by every row of the call.
+    *load_dt* (default: now, UTC) is shared by every row of the call. Both
+    timestamps are naive UTC; a timezone-aware *load_dt* is converted to UTC.
     """
     file_path = Path(path)
     data = file_path.read_bytes()
-    stamp = load_dt or datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
-    snapshot = datetime.datetime.fromtimestamp(file_path.stat().st_mtime, datetime.UTC).replace(
-        tzinfo=None
+    stamp = (
+        _naive_utc(load_dt)
+        if load_dt is not None
+        else _naive_utc(datetime.datetime.now(datetime.UTC))
     )
+    snapshot = _naive_utc(datetime.datetime.fromtimestamp(file_path.stat().st_mtime, datetime.UTC))
     checksum = hashlib.sha256(data).hexdigest()
-    reader = csv.DictReader(data.decode("utf-8").splitlines(), delimiter=delimiter)
+    reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig"), newline=""), delimiter=delimiter)
     return [
         {
             **row,

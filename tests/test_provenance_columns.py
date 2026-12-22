@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import csv
 import datetime
 import hashlib
 from pathlib import Path
@@ -48,6 +49,42 @@ def test_file_input_gets_four_provenance_columns(tmp_path: Path) -> None:
         "meta_snapshot_dt": "TIMESTAMP",
         "meta_load_dt": "TIMESTAMP",
     }
+
+
+def test_read_delimited_file_round_trips_quoted_newlines_and_form_feeds(tmp_path: Path) -> None:
+    src = tmp_path / "items.csv"
+    expected = [
+        ("1", "line1\nline2", "a\x0cb"),
+        ("2", "plain", "ok"),
+    ]
+    with src.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["item_id", "label", "note"])
+        writer.writerows(expected)
+    rows = read_delimited_file(src)
+    assert [(r["item_id"], r["label"], r["note"]) for r in rows] == expected
+    assert [r["meta_source_offset"] for r in rows] == [0, 1]
+
+
+def test_read_delimited_file_strips_utf8_bom_from_first_header(tmp_path: Path) -> None:
+    src = tmp_path / "items.csv"
+    src.write_bytes(b"\xef\xbb\xbfitem_id,label\n1,a\n")
+    rows = read_delimited_file(src)
+    assert list(rows[0])[:2] == ["item_id", "label"]
+    assert rows[0]["item_id"] == "1"
+    assert "\ufeffitem_id" not in rows[0]
+
+
+def test_tz_aware_load_dt_becomes_naive_utc(tmp_path: Path) -> None:
+    src = tmp_path / "items.csv"
+    src.write_text("item_id,label\n1,a\n", encoding="utf-8")
+    aware = datetime.datetime(
+        2026, 1, 2, 5, 4, 5, tzinfo=datetime.timezone(datetime.timedelta(hours=2))
+    )
+    rows = read_delimited_file(src, load_dt=aware)
+    assert [r["meta_load_dt"] for r in rows] == [datetime.datetime(2026, 1, 2, 3, 4, 5)]
+    assert all(r["meta_load_dt"].tzinfo is None for r in rows)
+    assert all(r["meta_snapshot_dt"].tzinfo is None for r in rows)
 
 
 def test_non_file_input_without_values_gets_null(tmp_path: Path) -> None:
