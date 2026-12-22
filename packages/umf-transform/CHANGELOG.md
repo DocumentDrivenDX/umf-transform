@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Merge ingestion: ordering and key checks
+
+- `orderBy` entries may be `{column, direction, nulls}` (default `desc`, `nulls: last`); the winner per key is the first row under the equivalent SQL `ORDER BY`. A bare string still names a column. The old implicit `_load_ts` default is gone: with no `orderBy`, any key with several rows in a batch fails the run.
+- Merge requires a declared primary key (compile error otherwise). A NULL or empty key after casting, a failed cast on a key column, or duplicates that the ordering does not decide fail the run and replace nothing. The emitted SQL raises with `raise_error`, which is Spark SQL; the DuckDB runtime maps it to `error`. In the LDP output the duplicate-key rule applies per micro-batch, since the dataset is a streaming table.
+- Upstream schema change needed: see `docs/upstream/transform-order-by.md`.
+
 ### Excel review
 
 `export-excel` writes a workbook that keeps the whole document (review format 4), and `import-excel` applies only the cells and rows that changed. Workbooks written by 0.1.0a1 still import as before.
