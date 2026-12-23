@@ -26,6 +26,7 @@ from umf_quality.models import (
     Severity,
     SuiteResult,
 )
+from umf_transform.incremental import LoadPlan, load_batch
 from umf_transform.provenance import with_provenance
 from umf_transform.sql_runtime import DuckDbEngine, SqlEngine
 
@@ -41,6 +42,7 @@ class StageExecutionReport:
     raw_quality: SuiteResult | None = None
     output_quality: SuiteResult | None = None
     passed: bool = True
+    diagnostics: tuple[str, ...] = ()
     details: dict[str, Any] = field(default_factory=dict)
 
 
@@ -207,7 +209,7 @@ def _find_raw_rows(
     nodes_by_id: Mapping[str, Mapping[str, Any]],
     raw_inputs: Mapping[str, Sequence[Mapping[str, Any]]],
     engine: SqlEngine,
-) -> Sequence[Mapping[str, Any]]:
+) -> tuple[str, Sequence[Mapping[str, Any]]]:
     source_ids = [
         str(dep)
         for dep in node.get("depends_on", [])
@@ -215,19 +217,19 @@ def _find_raw_rows(
     ]
     for source_id in source_ids:
         if source_id in raw_inputs:
-            return raw_inputs[source_id]
+            return source_id, raw_inputs[source_id]
         if table_name in raw_inputs:
             rows = raw_inputs[table_name]
             engine.register_rows(source_id, with_provenance(rows))
-            return rows
+            return source_id, rows
         msg = f"missing raw input for source {source_id!r} (table {table_name!r})"
         raise ValueError(msg)
 
     if table_name in raw_inputs:
-        return raw_inputs[table_name]
+        return table_name, raw_inputs[table_name]
     raw_alias = f"raw_{table_name}"
     if raw_alias in raw_inputs:
-        return raw_inputs[raw_alias]
+        return raw_alias, raw_inputs[raw_alias]
     msg = f"missing raw input for ingested table {table_name!r}"
     raise ValueError(msg)
 
@@ -245,7 +247,7 @@ def _execute_ingested_node(
     fail_on_quality_error: bool,
 ) -> tuple[StageExecutionReport, list[dict[str, Any]]]:
     node_id = str(node["node_id"])
-    raw_rows = _find_raw_rows(node, table_name, nodes_by_id, raw_inputs, engine)
+    raw_table, raw_rows = _find_raw_rows(node, table_name, nodes_by_id, raw_inputs, engine)
     raw_quality = _evaluate_gate(
         executor,
         suite,
@@ -256,22 +258,45 @@ def _execute_ingested_node(
     )
 
     sql_text = (root / f"sql/{node_id}.sql").read_text(encoding="utf-8")
-    engine.execute_model(node_id, sql_text)
-    if table_name != node_id:
-        engine.execute_model(
-            table_name,
-            f"CREATE OR REPLACE VIEW {table_name} AS SELECT * FROM {node_id};",
-        )
-
-    rows = engine.fetch_rows(node_id)
-    output_quality = _evaluate_gate(
-        executor,
-        suite,
-        rows,
-        stage=QualityStage.INGESTED,
-        node_id=node_id,
-        fail_on_quality_error=fail_on_quality_error,
+    alias_sql = (
+        f"CREATE OR REPLACE VIEW {table_name} AS SELECT * FROM {node_id};"
+        if table_name != node_id
+        else None
     )
+    diagnostics: tuple[str, ...] = ()
+    load = node.get("load")
+    if isinstance(load, Mapping):
+        outcome = load_batch(
+            engine=engine,
+            node_id=node_id,
+            plan=LoadPlan.from_manifest(load),
+            batch_sql=sql_text,
+            raw_rows=raw_rows,
+            raw_table=raw_table,
+            evaluate=lambda result: _evaluate_gate(
+                executor,
+                suite,
+                result,
+                stage=QualityStage.INGESTED,
+                node_id=node_id,
+                fail_on_quality_error=fail_on_quality_error,
+            ),
+            alias_sql=alias_sql,
+        )
+        rows, output_quality, diagnostics = outcome.rows, outcome.gate, outcome.diagnostics
+    else:
+        engine.execute_model(node_id, sql_text)
+        if alias_sql:
+            engine.execute_model(table_name, alias_sql)
+        rows = engine.fetch_rows(node_id)
+        output_quality = _evaluate_gate(
+            executor,
+            suite,
+            rows,
+            stage=QualityStage.INGESTED,
+            node_id=node_id,
+            fail_on_quality_error=fail_on_quality_error,
+        )
     passed = (raw_quality is None or raw_quality.passed) and (
         output_quality is None or output_quality.passed
     )
@@ -283,6 +308,7 @@ def _execute_ingested_node(
         raw_quality=raw_quality,
         output_quality=output_quality,
         passed=passed,
+        diagnostics=diagnostics,
     )
     return report, rows
 
