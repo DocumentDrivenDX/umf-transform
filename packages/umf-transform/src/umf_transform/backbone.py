@@ -26,6 +26,7 @@ from umf_quality.models import (
     Severity,
     SuiteResult,
 )
+from umf_transform.incremental import LoadPlan, load_batch
 from umf_transform.provenance import with_provenance
 from umf_transform.sql_runtime import DuckDbEngine, SqlEngine
 
@@ -41,6 +42,7 @@ class StageExecutionReport:
     raw_quality: SuiteResult | None = None
     output_quality: SuiteResult | None = None
     passed: bool = True
+    diagnostics: tuple[str, ...] = ()
     details: dict[str, Any] = field(default_factory=dict)
 
 
@@ -256,22 +258,45 @@ def _execute_ingested_node(
     )
 
     sql_text = (root / f"sql/{node_id}.sql").read_text(encoding="utf-8")
-    engine.execute_model(node_id, sql_text)
-    if table_name != node_id:
-        engine.execute_model(
-            table_name,
-            f"CREATE OR REPLACE VIEW {table_name} AS SELECT * FROM {node_id};",
-        )
-
-    rows = engine.fetch_rows(node_id)
-    output_quality = _evaluate_gate(
-        executor,
-        suite,
-        rows,
-        stage=QualityStage.INGESTED,
-        node_id=node_id,
-        fail_on_quality_error=fail_on_quality_error,
+    alias_sql = (
+        f"CREATE OR REPLACE VIEW {table_name} AS SELECT * FROM {node_id};"
+        if table_name != node_id
+        else None
     )
+    diagnostics: tuple[str, ...] = ()
+    load = node.get("load")
+    if isinstance(load, Mapping):
+        outcome = load_batch(
+            engine=engine,
+            node_id=node_id,
+            plan=LoadPlan.from_manifest(load),
+            batch_sql=sql_text,
+            raw_rows=raw_rows,
+            evaluate=lambda result: _evaluate_gate(
+                executor,
+                suite,
+                result,
+                stage=QualityStage.INGESTED,
+                node_id=node_id,
+                fail_on_quality_error=fail_on_quality_error,
+            ),
+            passes=lambda gate: gate is None or gate.passed,
+            alias_sql=alias_sql,
+        )
+        rows, output_quality, diagnostics = outcome.rows, outcome.gate, outcome.diagnostics
+    else:
+        engine.execute_model(node_id, sql_text)
+        if alias_sql:
+            engine.execute_model(table_name, alias_sql)
+        rows = engine.fetch_rows(node_id)
+        output_quality = _evaluate_gate(
+            executor,
+            suite,
+            rows,
+            stage=QualityStage.INGESTED,
+            node_id=node_id,
+            fail_on_quality_error=fail_on_quality_error,
+        )
     passed = (raw_quality is None or raw_quality.passed) and (
         output_quality is None or output_quality.passed
     )
@@ -283,6 +308,7 @@ def _execute_ingested_node(
         raw_quality=raw_quality,
         output_quality=output_quality,
         passed=passed,
+        diagnostics=diagnostics,
     )
     return report, rows
 

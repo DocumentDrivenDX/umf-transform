@@ -365,6 +365,10 @@ class TransactionalEngine(SqlEngine, Protocol):
         """Begin a transaction; commit on normal exit, roll back if the block raises."""
         ...
 
+    def table_columns(self, table_name: str) -> dict[str, str] | None:
+        """Return ordered column name to type for *table_name*, or ``None`` if it is absent."""
+        ...
+
 
 TRANSACTIONAL_ENGINES = ("DuckDB",)
 
@@ -477,6 +481,15 @@ class DuckDbEngine:
         cursor = self._conn.execute(f"SELECT * FROM {_quote_ident(table_name)}")
         columns = [desc[0] for desc in (cursor.description or ())]
         return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+
+    def table_columns(self, table_name: str) -> dict[str, str] | None:
+        """Column names and types of *table_name* in table order, or ``None`` if absent."""
+        found = self._conn.execute(
+            "SELECT column_name, data_type FROM information_schema.columns "
+            "WHERE table_name = ? ORDER BY ordinal_position",
+            [table_name],
+        ).fetchall()
+        return {str(name): str(kind) for name, kind in found} or None
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

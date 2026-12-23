@@ -11,7 +11,7 @@ from typing import Any
 from umf_quality.baseline import generate_baseline_suite
 from umf_quality.gx_suite import export_gx_suite
 from umf_quality.models import ExpectationSuite
-from umf_transform.adapter import parse_documents
+from umf_transform.adapter import TableTransformSpec, parse_documents
 from umf_transform.emitters.dbt import emit_dbt_project
 from umf_transform.emitters.ldp import emit_ldp_project
 from umf_transform.emitters.sql import emit_sql_for_spec
@@ -22,6 +22,25 @@ def _write_deterministic(path: Path, content: str) -> tuple[str, int]:
     encoded = content.encode("utf-8")
     path.write_bytes(encoded)
     return hashlib.sha256(encoded).hexdigest(), len(encoded)
+
+
+def _load_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
+    if spec is None or spec.source is None or spec.source.mode not in {"incremental", "append"}:
+        return {}
+    merge = spec.source.mode == "incremental"
+    has_expression = any(col.expression for col in spec.columns)
+    return {
+        "load": {
+            "mode": "merge" if merge else "append",
+            "keys": list(spec.primary_key) if merge else [],
+            "order_by": ", ".join(e.sql() for e in spec.source.order_by),
+            "order_columns": [e.column for e in spec.source.order_by],
+            "model_columns": [col.name for col in spec.columns],
+            "source_columns": None
+            if has_expression
+            else [col.source_column or col.name for col in spec.columns],
+        }
+    }
 
 
 def compile_documents(
@@ -87,6 +106,7 @@ def compile_documents(
                 "role": plan.nodes[nid].role.value,
                 "depends_on": sorted(plan.nodes[nid].depends_on),
                 "fanout": plan.fanout(nid),
+                **_load_entry(specs_by_node.get(nid)),
             }
             for nid in ordered_ids
         ],
