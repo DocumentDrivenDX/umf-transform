@@ -209,7 +209,7 @@ def _find_raw_rows(
     nodes_by_id: Mapping[str, Mapping[str, Any]],
     raw_inputs: Mapping[str, Sequence[Mapping[str, Any]]],
     engine: SqlEngine,
-) -> Sequence[Mapping[str, Any]]:
+) -> tuple[str, Sequence[Mapping[str, Any]]]:
     source_ids = [
         str(dep)
         for dep in node.get("depends_on", [])
@@ -217,19 +217,19 @@ def _find_raw_rows(
     ]
     for source_id in source_ids:
         if source_id in raw_inputs:
-            return raw_inputs[source_id]
+            return source_id, raw_inputs[source_id]
         if table_name in raw_inputs:
             rows = raw_inputs[table_name]
             engine.register_rows(source_id, with_provenance(rows))
-            return rows
+            return source_id, rows
         msg = f"missing raw input for source {source_id!r} (table {table_name!r})"
         raise ValueError(msg)
 
     if table_name in raw_inputs:
-        return raw_inputs[table_name]
+        return table_name, raw_inputs[table_name]
     raw_alias = f"raw_{table_name}"
     if raw_alias in raw_inputs:
-        return raw_inputs[raw_alias]
+        return raw_alias, raw_inputs[raw_alias]
     msg = f"missing raw input for ingested table {table_name!r}"
     raise ValueError(msg)
 
@@ -247,7 +247,7 @@ def _execute_ingested_node(
     fail_on_quality_error: bool,
 ) -> tuple[StageExecutionReport, list[dict[str, Any]]]:
     node_id = str(node["node_id"])
-    raw_rows = _find_raw_rows(node, table_name, nodes_by_id, raw_inputs, engine)
+    raw_table, raw_rows = _find_raw_rows(node, table_name, nodes_by_id, raw_inputs, engine)
     raw_quality = _evaluate_gate(
         executor,
         suite,
@@ -272,6 +272,7 @@ def _execute_ingested_node(
             plan=LoadPlan.from_manifest(load),
             batch_sql=sql_text,
             raw_rows=raw_rows,
+            raw_table=raw_table,
             evaluate=lambda result: _evaluate_gate(
                 executor,
                 suite,
@@ -280,7 +281,6 @@ def _execute_ingested_node(
                 node_id=node_id,
                 fail_on_quality_error=fail_on_quality_error,
             ),
-            passes=lambda gate: gate is None or gate.passed,
             alias_sql=alias_sql,
         )
         rows, output_quality, diagnostics = outcome.rows, outcome.gate, outcome.diagnostics

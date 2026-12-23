@@ -73,6 +73,32 @@ def test_merge_equal_ordering_later_batch_wins(tmp_path: Path) -> None:
     assert _labels(engine) == {"1": "second"}
 
 
+def test_rerun_of_older_batch_after_newer_changes_nothing(tmp_path: Path) -> None:
+    out, engine = _compiled(tmp_path, _doc(["seen_at"])), DuckDbEngine()
+    h1 = _stamp([_row("1", "old", "5")], "h1")
+    _load(out, engine, h1)
+    _load(out, engine, _stamp([_row("1", "new", "5")], "h2"))
+    _load(out, engine, h1)
+    assert _labels(engine) == {"1": "new"}
+
+
+def test_rerun_of_older_batch_without_order_by_changes_nothing(tmp_path: Path) -> None:
+    out, engine = _compiled(tmp_path, _doc([])), DuckDbEngine()
+    h1 = _stamp([_row("1", "old", "5")], "h1")
+    _load(out, engine, h1)
+    _load(out, engine, _stamp([_row("1", "new", "5")], "h2"))
+    _load(out, engine, h1)
+    assert _labels(engine) == {"1": "new"}
+
+
+def test_first_load_rejects_order_by_outside_model(tmp_path: Path) -> None:
+    out, engine = _compiled(tmp_path, _doc(["load_seq"])), DuckDbEngine()
+    row = {**_row("1", "a", "1"), "load_seq": 1}
+    with pytest.raises(ValueError, match=r"orderBy column\(s\) \['load_seq'\] must be model"):
+        _load(out, engine, _stamp([row], "h1"))
+    assert engine.table_columns("ingested_items") is None
+
+
 def test_rerun_of_same_batch_changes_nothing(tmp_path: Path) -> None:
     out = _compiled(tmp_path, _doc(["seen_at"]))
     engine = DuckDbEngine()

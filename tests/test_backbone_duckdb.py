@@ -38,10 +38,7 @@ def _customers_doc() -> dict[str, object]:
                             "kind": "delimited",
                             "relation": "raw_customers",
                         },
-                        "ingestion": {
-                            "mode": "merge",
-                            "orderBy": ["_load_ts"],
-                        },
+                        "ingestion": {"mode": "snapshot"},
                     }
                 },
                 "elements": [
@@ -317,12 +314,6 @@ def _commerce_docs() -> list[dict[str, object]]:
 def _raw_commerce_inputs() -> dict[str, list[dict[str, object]]]:
     return {
         "raw_customers": [
-            {
-                "customer_id": "C-1",
-                "tier": "standard",
-                "signup_date": "2026-01-15",
-                "_load_ts": "2026-01-15T08:00:00",
-            },
             {
                 "customer_id": "C-1",
                 "tier": "preferred",
