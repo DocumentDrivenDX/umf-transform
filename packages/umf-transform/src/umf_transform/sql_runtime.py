@@ -13,7 +13,8 @@ from __future__ import annotations
 import datetime
 import decimal
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any, Protocol, runtime_checkable
 
 _DATE_FORMAT_TOKENS: dict[str, str] = {
@@ -356,6 +357,29 @@ class SqlEngine(Protocol):
         ...
 
 
+@runtime_checkable
+class TransactionalEngine(SqlEngine, Protocol):
+    """Optional capability: run a block atomically (commit on success, roll back on error)."""
+
+    def transaction(self) -> AbstractContextManager[None]:
+        """Begin a transaction; commit on normal exit, roll back if the block raises."""
+        ...
+
+
+TRANSACTIONAL_ENGINES = ("DuckDB",)
+
+
+def require_transactions(engine: SqlEngine) -> TransactionalEngine:
+    """Return *engine* if it supports transactions, else raise naming the supported engines."""
+    if not isinstance(engine, TransactionalEngine):
+        msg = (
+            f"{type(engine).__name__} does not support transactions; "
+            f"supported engines: {', '.join(TRANSACTIONAL_ENGINES)}"
+        )
+        raise NotImplementedError(msg)
+    return engine
+
+
 def _quote_ident(identifier: str) -> str:
     """Double-quote a SQL identifier safely."""
     escaped = identifier.replace('"', '""')
@@ -454,6 +478,17 @@ class DuckDbEngine:
         columns = [desc[0] for desc in (cursor.description or ())]
         return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
 
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Begin a transaction; commit on success, roll back on error."""
+        self._conn.execute("BEGIN TRANSACTION")
+        try:
+            yield
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        self._conn.execute("COMMIT")
+
     def close(self) -> None:
         """Close the underlying DuckDB connection."""
         self._conn.close()
@@ -462,6 +497,8 @@ class DuckDbEngine:
 __all__ = [
     "DuckDbEngine",
     "SqlEngine",
+    "TransactionalEngine",
     "adapt_sql_for_duckdb",
+    "require_transactions",
     "split_sql_statements",
 ]

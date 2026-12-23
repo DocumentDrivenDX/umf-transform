@@ -14,6 +14,7 @@ from umf_quality.canonical import (
     load_umf_document,
 )
 from umf_transform.ir import LogicalPlan, NodeRole, PlanNode
+from umf_transform.provenance import reject_reserved_columns
 
 
 @dataclass(frozen=True)
@@ -257,6 +258,7 @@ def _parse_columns(
             overrides[str(entry["name"])] = entry
 
     parsed: list[ColumnTransform] = []
+    reject_reserved_columns(context, (str(f.get("name") or f["id"]) for f in fields))
     for field_elem in fields:
         name = str(field_elem.get("name") or field_elem["id"])
         col_ext = _transform_ext(field_elem)

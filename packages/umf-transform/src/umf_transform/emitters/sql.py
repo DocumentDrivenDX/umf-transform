@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 
 from umf_transform.adapter import ColumnTransform, TableTransformSpec
 from umf_transform.ir import LogicalPlan, NodeRole
+from umf_transform.provenance import PROVENANCE_COLUMNS
 
 _SQL_SCALAR_TYPE = {
     "string": "STRING",
@@ -68,6 +69,10 @@ def render_ingested_select_sql(
     projections = [
         f"    {cast_column_sql(col, source_kind=source_kind)} AS {col.name}" for col in spec.columns
     ]
+    if projections:
+        projections += [
+            f"    CAST({name} AS {sql_type}) AS {name}" for name, sql_type in PROVENANCE_COLUMNS
+        ]
     select_body = ",\n".join(projections) if projections else "    *"
     has_dedup = (
         spec.source is not None and spec.source.mode == "incremental" and bool(spec.primary_key)
@@ -86,7 +91,11 @@ def _render_merge_select(spec: TableTransformSpec, select_body: str, from_relati
     order = spec.source.order_by
     extras = [e.column for e in order if spec.columns and e.column not in by_name]
     typed_body = ",\n".join([select_body, *(f"    {c} AS {c}" for c in extras)])
-    col_names = ", ".join(col.name for col in spec.columns) if spec.columns else "*"
+    col_names = (
+        ", ".join([*(col.name for col in spec.columns), *(n for n, _ in PROVENANCE_COLUMNS)])
+        if spec.columns
+        else "*"
+    )
 
     bad: list[str] = []
     for key in pk:

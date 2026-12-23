@@ -26,6 +26,7 @@ from umf_quality.models import (
     Severity,
     SuiteResult,
 )
+from umf_transform.provenance import with_provenance
 from umf_transform.sql_runtime import DuckDbEngine, SqlEngine
 
 
@@ -217,7 +218,7 @@ def _find_raw_rows(
             return raw_inputs[source_id]
         if table_name in raw_inputs:
             rows = raw_inputs[table_name]
-            engine.register_rows(source_id, rows)
+            engine.register_rows(source_id, with_provenance(rows))
             return rows
         msg = f"missing raw input for source {source_id!r} (table {table_name!r})"
         raise ValueError(msg)
@@ -350,7 +351,7 @@ def run_committed_artifacts(
     executor: QualityExecutor = TabularQualityExecutor()
 
     for rel_name, rows in raw_inputs.items():
-        active_engine.register_rows(rel_name, rows)
+        active_engine.register_rows(rel_name, with_provenance(rows))
 
     reports: list[StageExecutionReport] = []
     table_rows: dict[str, list[dict[str, Any]]] = {}

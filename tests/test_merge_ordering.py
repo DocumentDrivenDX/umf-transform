@@ -160,9 +160,14 @@ def test_failed_run_changes_nothing(tmp_path: Path) -> None:
 
     conn = duckdb.connect(":memory:")
     conn.execute(
-        "CREATE TABLE raw_items(item_id VARCHAR, label VARCHAR, seen_at VARCHAR, rev VARCHAR)"
+        "CREATE TABLE raw_items(item_id VARCHAR, label VARCHAR, seen_at VARCHAR, rev VARCHAR,"
+        " meta_source_checksum VARCHAR, meta_source_offset BIGINT,"
+        " meta_snapshot_dt TIMESTAMP, meta_load_dt TIMESTAMP)"
     )
-    conn.execute("INSERT INTO raw_items VALUES ('1', 'a', '1', '1'), (NULL, 'b', '1', '1')")
+    conn.execute(
+        "INSERT INTO raw_items VALUES ('1', 'a', '1', '1', NULL, NULL, NULL, NULL),"
+        " (NULL, 'b', '1', '1', NULL, NULL, NULL, NULL)"
+    )
     conn.execute("CREATE TABLE ingested_items AS SELECT 99 AS item_id")
     with pytest.raises(duckdb.Error, match="NULL or empty primary key"):
         for stmt in split_sql_statements(sql):
