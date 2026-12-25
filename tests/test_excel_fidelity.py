@@ -12,6 +12,7 @@ import copy
 import datetime as dt
 import json
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -177,8 +178,12 @@ def every_setting_document() -> Doc:
     }
     transform = {
         "stage": "curated",
+        "role": "curated",
+        "layer": "curated",
+        "tableName": "orders",
         "source": {
             "kind": "delimited",
+            "mode": "incremental",
             "location": "s3://example-bucket/orders/",
             "pattern": "orders_*.csv",
             "secretReference": {
@@ -524,6 +529,18 @@ def _survivorship(doc: Doc) -> Doc:
     return _derivation(doc)["survivorship"]
 
 
+def _module_survivorship(doc: Doc) -> Doc:
+    return _tx(doc)["survivorship"]
+
+
+def _first_rule(doc: Doc) -> Doc:
+    return _module_survivorship(doc)["rules"][0]
+
+
+def _rule(column: str, header: str, cell: Any, key: str, value: Any) -> Change:
+    return ("Survivorship", column, header, cell, _put(_first_rule, key, value))
+
+
 def _cast(member: str, value: str) -> Doc:
     return {**_CAST, member: value}
 
@@ -551,7 +568,11 @@ _CAST_CHANGES = {
 
 EDITS: dict[str, Change] = {
     "module.stage": _over("stage", "gold", _tx, "stage", "gold"),
+    "module.role": _over("role", "gold", _tx, "role", "gold"),
+    "module.layer": _over("layer", "raw", _tx, "layer", "raw"),
+    "module.tableName": _over("module_table_name", "orders_v3", _tx, "tableName", "orders_v3"),
     "module.source": _over("source_kind", "json", _source, "kind", "json"),
+    "module.source.mode": _over("source_mode", "snapshot", _source, "mode", "snapshot"),
     "module.source.kind": _over("source_kind", "Parquet", _source, "kind", "parquet"),
     "module.source.location": _over(
         "source_location",
@@ -593,6 +614,7 @@ EDITS: dict[str, Change] = {
         )
         for m in ("module", "element")
     },
+    "module.ingestion.orderBy": _over("ingestion_order_by", "a", _ingestion, "orderBy", ["a"]),
     "module.ingestion.partitionBy": _over(
         "ingestion_partition_by", "code, status", _ingestion, "partitionBy", ["code", "status"]
     ),
@@ -625,6 +647,26 @@ EDITS: dict[str, Change] = {
     "module.output.tableName": _over("table_name", "o", _output, "tableName", "o"),
     "module.output.format": _over("output_format", "parquet", _output, "format", "parquet"),
     "module.output.schemaName": _over("output_schema_name", "gold", _output, "schemaName", "gold"),
+    "module.survivorship": _over(
+        "survivorship_strategy", "latest", _module_survivorship, "strategy", "latest"
+    ),
+    "module.survivorship.strategy": _over(
+        "survivorship_strategy", "priority", _module_survivorship, "strategy", "priority"
+    ),
+    "module.survivorship.partitionBy": _over(
+        "survivorship_partition_by", "code", _module_survivorship, "partitionBy", ["code"]
+    ),
+    "module.survivorship.orderBy": _over(
+        "survivorship_order_by", "code", _module_survivorship, "orderBy", ["code"]
+    ),
+    "module.survivorship.rules": _rule("status", "default", "closed", "default", "closed"),
+    "module.survivorship.rules[].column": _rule("status", "column", "code", "column", "code"),
+    "module.survivorship.rules[].sources": _rule(
+        "status", "sources", "o.status, c.status", "sources", ["o.status", "c.status"]
+    ),
+    "module.survivorship.rules[].default": _rule(
+        "status", "default", "pending", "default", "pending"
+    ),
     "module.nodeId": _over("node_id", "gold_orders_2", _tx, "nodeId", "gold_orders_2"),
     "module.baseTable": _over("base_table", "raw_2", _tx, "baseTable", "raw_2"),
     "module.baseAlias": _over("base_alias", "b", _tx, "baseAlias", "b"),
@@ -863,27 +905,6 @@ def _facet(name: str, facet: str) -> Callable[[Doc], Doc]:
 OTHER_EDITS: dict[str, Change] = {
     "document id": _over("document_id", "urn:example:new", lambda d: d, "id", "urn:example:new"),
     "namespace": _over("namespace", "urn:example:n:", _module, "namespace", "urn:example:n:"),
-    "ingestion orderBy": _over("ingestion_order_by", "a", _ingestion, "orderBy", ["a"]),
-    "survivorship strategy": _over(
-        "survivorship_strategy", "latest", lambda d: _tx(d)["survivorship"], "strategy", "latest"
-    ),
-    "survivorship partition": _over(
-        "survivorship_partition_by",
-        "code",
-        lambda d: _tx(d)["survivorship"],
-        "partitionBy",
-        ["code"],
-    ),
-    "survivorship order": _over(
-        "survivorship_order_by", "code", lambda d: _tx(d)["survivorship"], "orderBy", ["code"]
-    ),
-    "survivorship rule": (
-        "Survivorship",
-        "status",
-        "default",
-        "closed",
-        _put(lambda d: _tx(d)["survivorship"]["rules"][0], "default", "closed"),
-    ),
     "scalar type": _col("code", "scalar_type", "integer", _named("code"), "scalarType", "integer"),
     "nullability": _col(
         "code", "nullability", "required", _named("code"), "nullability", "required"
@@ -1315,12 +1336,34 @@ def test_emptying_the_last_member_drops_the_container(tmp_path: Path) -> None:
     ("field", "reason"),
     [
         ("source_kind", "source needs kind"),
-        ("stage", "needs stage"),
         ("document_id", "cannot be emptied"),
     ],
 )
 def test_emptying_a_required_setting_is_refused(tmp_path: Path, field: str, reason: str) -> None:
     _refused(tmp_path, every_setting_document(), reason, lambda wb: _overview(wb, field, None))
+
+
+def test_emptying_stage_is_refused_only_without_role_or_layer(tmp_path: Path) -> None:
+    doc = every_setting_document()
+    del _tx(doc)["role"], _tx(doc)["layer"]
+    _refused(tmp_path, doc, "has no setting it needs", lambda wb: _overview(wb, "stage", None))
+    for kept in ("role", "layer"):
+        doc = every_setting_document()
+        del _tx(doc)[{"role": "layer", "layer": "role"}[kept]]
+        result = _reimport(tmp_path, doc, lambda wb: _overview(wb, "stage", None))
+        expected = copy.deepcopy(doc)
+        del _tx(expected)["stage"]
+        assert result == expected
+        _assert_valid(result)
+
+
+def test_a_workbook_without_the_later_overview_rows_still_imports(tmp_path: Path) -> None:
+    doc = every_setting_document()
+    later = ("role", "layer", "module_table_name", "source_mode")
+    result = _reimport(
+        tmp_path, doc, *(partial(_delete, sheet="Review Overview", key=f) for f in later)
+    )
+    assert result == doc
 
 
 def test_leading_zeros_and_text_cells_stay_text(tmp_path: Path) -> None:

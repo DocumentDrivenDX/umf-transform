@@ -64,6 +64,7 @@ _QUALITY_STAGES = ("raw", "ingested", "curated", "any")
 _SEVERITIES = ("info", "warning", "error", "critical")
 _KINDS = ("delimited", "parquet", "json", "jdbc")
 _MODES = ("append", "overwrite", "merge")
+_SOURCE_MODES = ("snapshot", "incremental", "merge")
 _JOIN_TYPES = ("INNER", "LEFT", "RIGHT", "FULL", "CROSS")
 _STRATEGIES = ("first_non_null", "latest", "highest_priority", "coalesce", "custom")
 _NULLABILITY = ("required", "absent-allowed", "unspecified")
@@ -71,7 +72,11 @@ _NULLABILITY = ("required", "absent-allowed", "unspecified")
 # Overview rows that are module-level settings: field, kind, path in ``umf.transform``.
 MODULE_SETTINGS: tuple[tuple[str, Kind, tuple[str, ...]], ...] = (
     ("stage", choice(_STAGES), ("stage",)),
+    ("role", choice(_STAGES), ("role",)),
+    ("layer", choice(_STAGES), ("layer",)),
+    ("module_table_name", TEXT, ("tableName",)),
     ("source_kind", choice(_KINDS), ("source", "kind")),
+    ("source_mode", choice(_SOURCE_MODES), ("source", "mode")),
     ("source_relation", TEXT, ("source", "relation")),
     ("source_location", TEXT, ("source", "location")),
     ("source_pattern", TEXT, ("source", "pattern")),
@@ -138,6 +143,7 @@ OVERVIEW_FIELDS = (
     "primary_key",
     *(name for name, _, _ in MODULE_SETTINGS),
 )
+_LATER_OVERVIEW_FIELDS = frozenset(("role", "layer", "module_table_name", "source_mode"))
 
 SHEET_HEADERS: dict[str, tuple[str, ...]] = {
     "Columns": (
@@ -237,6 +243,8 @@ _NOT_REFERENCES = frozenset((
     "cardinality",
     "nullability",
     "stage",
+    "role",
+    "layer",
     "severity",
     "mode",
     "joinType",
@@ -580,8 +588,9 @@ class Review:
                 self._set_primary_key,
             ),
         }
+        staged = any(get_path(self.holder(k), (*_TX_PATH, k)) for k in ("stage", "role", "layer"))
         for name, kind, path in MODULE_SETTINGS:
-            default = "ingested" if name == "stage" else None
+            default = "ingested" if name == "stage" and not staged else None
             cells[name] = _member(self.holder(path[0]), (*_TX_PATH, *path), kind, default)
         return cells
 
@@ -1046,6 +1055,8 @@ class _Import:
                 msg = f"{SHEET_SETTINGS} row {number}: unknown or repeated field {field!r}"
                 raise ValueError(msg)
             values[field] = row["value"]
+        for field in _LATER_OVERVIEW_FIELDS - values.keys():
+            values[field] = self.overview_cells[field].shown
         missing = [f for f in OVERVIEW_FIELDS if f not in values]
         if missing:
             msg = (
