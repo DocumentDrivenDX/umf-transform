@@ -13,8 +13,22 @@
   "$defs": {
     "moduleTransform": {
       "type": "object",
-      "required": [
-        "stage"
+      "anyOf": [
+        {
+          "required": [
+            "stage"
+          ]
+        },
+        {
+          "required": [
+            "role"
+          ]
+        },
+        {
+          "required": [
+            "layer"
+          ]
+        }
       ],
       "not": {
         "anyOf": [
@@ -47,12 +61,13 @@
       },
       "properties": {
         "stage": {
-          "enum": [
-            "raw",
-            "ingested",
-            "curated",
-            "gold"
-          ]
+          "$ref": "#/$defs/stageName"
+        },
+        "role": {
+          "$ref": "#/$defs/stageName"
+        },
+        "layer": {
+          "$ref": "#/$defs/stageName"
         },
         "source": {
           "$ref": "#/$defs/sourceSpec"
@@ -116,6 +131,13 @@
         },
         "legacyTableSpec": {
           "$ref": "#/$defs/legacyTableSpec"
+        },
+        "tableName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "survivorship": {
+          "$ref": "#/$defs/moduleSurvivorshipSpec"
         }
       },
       "additionalProperties": true
@@ -198,6 +220,26 @@
             "required": [
               "legacyTableSpec"
             ]
+          },
+          {
+            "required": [
+              "role"
+            ]
+          },
+          {
+            "required": [
+              "layer"
+            ]
+          },
+          {
+            "required": [
+              "tableName"
+            ]
+          },
+          {
+            "required": [
+              "survivorship"
+            ]
           }
         ]
       },
@@ -251,6 +293,14 @@
         }
       },
       "additionalProperties": true
+    },
+    "stageName": {
+      "enum": [
+        "raw",
+        "ingested",
+        "curated",
+        "gold"
+      ]
     },
     "sourceSpec": {
       "type": "object",
@@ -345,6 +395,13 @@
         },
         "external": {
           "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "snapshot",
+            "incremental",
+            "merge"
+          ]
         }
       },
       "additionalProperties": true
@@ -401,6 +458,13 @@
           }
         },
         "partitionBy": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "orderBy": {
           "type": "array",
           "items": {
             "type": "string",
@@ -772,6 +836,60 @@
             "type": "string",
             "minLength": 1
           }
+        }
+      },
+      "additionalProperties": true
+    },
+    "moduleSurvivorshipSpec": {
+      "type": "object",
+      "properties": {
+        "strategy": {
+          "type": "string",
+          "minLength": 1
+        },
+        "partitionBy": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "orderBy": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/survivorshipRule"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "survivorshipRule": {
+      "type": "object",
+      "required": [
+        "column"
+      ],
+      "properties": {
+        "column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "default": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "additionalProperties": true

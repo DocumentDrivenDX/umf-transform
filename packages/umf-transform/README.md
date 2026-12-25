@@ -12,13 +12,16 @@ Target-agnostic medallion pipeline IR, canonical **UMF 0.10.0** adapter, sibling
 
 ## What it does
 
+The table lists entry points, not every exported helper; see `umf_transform.__all__` for the rest.
+
 | Entry point | Input | Output | Engine needed |
 |---|---|---|---|
 | `umf-transform migrate-tablespec` (`legacy_tablespec.convert_legacy_tablespec_with_report`) | Legacy TableSpec v1.0 YAML/JSON; optional repeatable `--domain-pack` | Canonical UMF 0.10.0 JSON plus a diagnostics status | None |
 | `umf-transform bootstrap` (`bootstrap.bootstrap_from_rows`; also `bootstrap_from_duckdb`, `bootstrap_from_spark_df`) | Table name + sample rows, a DuckDB connection, or a Spark DataFrame | Inferred UMF document with ingested-stage expectations | None / DuckDB / Spark |
 | `umf-transform compile` (`compile.compile_documents`) | Canonical UMF 0.10.0 YAML/JSON documents | Deterministic `sql/`, `dbt/`, `ldp/`, native + GX `quality/` suites, and SHA-256 `manifest.json` | None (pure Python) |
 | `umf-transform verify` (`backbone.verify_manifest_digests`) | Artifact directory containing `manifest.json` | Verified manifest; fail-closed error on any missing file or digest mismatch | None |
-| `run_committed_artifacts` | Committed artifact directory + raw input rows | `BackboneRunResult` with per-node quality gates and materialized rows | DuckDB by default; Spark via `engine=SparkSqlEngine(session, use_temp_views=True)`. The default writes tables and needs a catalog that supports table replacement, such as Delta on Databricks. Append and merge nodes run on DuckDB only. |
+| `run_committed_artifacts` | Committed artifact directory + raw input rows | `BackboneRunResult` with per-node quality gates and materialized rows. Nodes whose manifest has a `load` entry (load mode merge or append, from `source.mode` or else `ingestion.mode`) are merged or appended into the existing target with provenance columns; other nodes are replaced. | DuckDB by default; Spark via `engine=SparkSqlEngine(session, use_temp_views=True)`, which cannot run merge or append loads. The default writes tables and needs a catalog that supports table replacement, such as Delta on Databricks. |
+| `incremental.load_batch` (not exported from `umf_transform`; called by `run_committed_artifacts`) | Engine, node id, `LoadPlan`, committed batch SQL, raw rows, a quality-gate callback | `LoadOutcome`: the target after one atomic append or merge, or unchanged when the gate refuses it | A `TransactionalEngine` (DuckDB) |
 | `run_conformance_suite` | Artifact directory + raw inputs + two or more named engines | Canonical row-parity report across engines | Two SQL engines (e.g. DuckDB + Spark) |
 | `umf-transform validate` | UMF document + JSON rows | Stage-filtered quality result JSON; exit code reflects pass/fail | None (pure-Python executor) |
 | `generate_sample_rows` | UMF document, count, seed, context | Deterministic constraint-aware sample rows | None |
@@ -28,14 +31,13 @@ Target-agnostic medallion pipeline IR, canonical **UMF 0.10.0** adapter, sibling
 
 ### Append and merge loads
 
-An ingested model whose mode is `append` or `merge` (also spelled `incremental`) is loaded by `run_committed_artifacts` into the existing target. The first load creates the table; later loads never delete a key or an appended row. To keep the target between runs, pass `engine=DuckDbEngine(path)`.
+The mode `merge` may also be spelled `incremental`. The first load creates the table; later loads never delete a key or an appended row. To keep the target between runs, pass `engine=DuckDbEngine(path)`.
 
-- Every input row needs a file hash in `meta_source_checksum`, or the load is refused and nothing changes. The hash identifies the batch.
 - `append` adds the rows whose hash the target does not hold yet and skips the rest.
 - `merge` keeps one row per primary key. Within a batch, `orderBy` picks the row, and duplicates it does not decide fail the load. Between the stored row and a new one, the first by `orderBy` wins; on a tie, or with no `orderBy`, the new row wins. `orderBy` columns must be model columns.
 - `merge` records in the table `<node>__loaded` the hash of each file that still has a row once the batch is down to one row per key, so reloading a recorded file changes nothing, even one whose rows all lost to stored rows. A file whose rows all lost to other files in its own batch is not recorded; loaded again, it still loses only if its `orderBy` values are the same as before. A model column filled from `meta_load_dt` or `meta_snapshot_dt` can rank it higher on a later load, and it then replaces the stored row. Keep that table with the target.
-- A new model column is added, NULL on the stored rows. A removed or retyped column fails the load: migrate the table first. Batch columns that no model column reads are ignored; the node's diagnostics name them unless the model has column expressions.
-- The load is one transaction: an error, or a failed quality gate on the ingested rows, leaves the target as it was. A failed raw check raises before the load; with `fail_on_quality_error=False` it is only reported and the load goes on.
+- Batch columns that no model column reads are ignored; the node's diagnostics name them unless the model has column expressions.
+- The load's quality gate runs on the ingested rows, and an error also leaves the target as it was. A failed raw check raises before the load; with `fail_on_quality_error=False` it is only reported and the load goes on.
 
 Ingested models carry four provenance columns, and models may not declare names starting with `meta_`. Timestamps from `read_delimited_file` are naive UTC.
 
@@ -61,11 +63,12 @@ Rows from other inputs have NULL in any of these they do not supply.
 
 ## Limits
 
-- Append and merge loads run on DuckDB only; `run_committed_artifacts` refuses them on other engines, including Spark. The emitted SQL, dbt and LDP files do not implement these append and merge rules.
+- Merge and append loads into an existing target need an engine that implements `TransactionalEngine` (`transaction()` and `table_columns()`). Only `DuckDbEngine` does; any other engine, including `SparkSqlEngine`, is refused with `NotImplementedError` naming the supported engines. The emitted SQL, dbt and LDP files do not implement the append and merge rules.
+- A load into an existing target refuses a removed column or a changed column type and asks for the table to be migrated first; a new model column is added with NULL on old rows. Append and merge also refuse a load with any row lacking `meta_source_checksum`, the file hash that identifies the batch, and change nothing, so read files with `provenance.read_delimited_file`.
 - Formatted casts read only the date or timestamp pattern: `adapter._extract_cast_pattern` accepts a plain string or a cast object's `pattern` member, and the SQL emitters try each pattern with `TRY_TO_TIMESTAMP`. Other cast options such as `dialect`, `locale`, `timezone`, `version`, and `failurePolicy` stay uninterpreted metadata.
 - The Excel review keeps every member, but not every member has a cell. Members without one (unknown members, other modules and records, the module description, core relationship metadata, the `rowCountBetween` and `pattern` quality shorthands, facets other than range, length, precision and scale) are carried in the workbook unchanged and are edited in the source document. So is text a cell cannot hold exactly (over 32,767 characters, or with control characters, carriage returns or `_xHHHH_` sequences): its cell shows a `[kept in workbook: …]` notice that can be replaced or emptied, not edited in part.
 - Renaming rewrites only the record's members and key fields. Removing or renaming searches whole words, so a column with a common name, such as `total`, is often refused.
 - A workbook made by an earlier released version imports as before and holds only that version's subset. Earlier versions refuse a new workbook because it has no `Overview` sheet.
 - A decimal written as a plain JSON number with more digits than a float holds is already rounded when the source file is loaded, before any export.
 - The workbook is tested with openpyxl and with a headless LibreOffice save (where LibreOffice is installed). It has not been tested in Excel.
-- For now no upstream UMF package is used at run time: the runtime depends only on `umf-quality`, a copy of the transform schema (matching `umf` commit `e76b9ee7c`, originally taken from `umf-v0.10.18`, since removed) ships inside the package and `excel_schema` interprets it, and vocabulary versions are not enforced. This copy is meant to be replaced by the schema registered through the `umf-core` wheel.
+- For now no upstream UMF package is used at run time: the runtime depends only on `umf-quality`, a copy of the transform schema (the released `umf-v0.10.24` schema) ships inside the package and `excel_schema` interprets it, and vocabulary versions are not enforced. This copy is meant to be replaced by the schema registered through the `umf-core` wheel.
