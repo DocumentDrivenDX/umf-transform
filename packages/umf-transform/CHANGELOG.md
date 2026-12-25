@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### dbt sources for qualified relations
+
+- A dotted source relation such as `main.raw.orders` is written to `models/sources.yml` as a source named `raw__main__raw` with `database`, `schema` and the table's real `identifier`, and models read it with `source('raw__main__raw', 'orders')`; an unqualified relation is written as before.
+
 ### Append and merge loads
 
 - `run_committed_artifacts` loads `append` and `merge` models into an existing target, on DuckDB only and in one transaction. Nothing is deleted. A new model column is added; a removed or retyped one is refused.

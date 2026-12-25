@@ -25,7 +25,12 @@ from umf_transform.schema_facts import (
     column_tests,
     primary_key_columns,
 )
-from umf_transform.sql_identifiers import check_identifier, quote_spark, quote_spark_qualified
+from umf_transform.sql_identifiers import (
+    check_identifier,
+    quote_spark,
+    quote_spark_qualified,
+    split_qualified,
+)
 
 _PLAIN_YAML = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .-]*")
 
@@ -102,19 +107,68 @@ def _render_dbt_project_yml(project_name: str, profile_name: str) -> str:
     return yaml.safe_dump(payload, sort_keys=False)
 
 
+_DBT_SAFE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _dbt_safe_name(text: str) -> str:
+    """Map *text* to a name of letters, digits and underscores; other characters are hex-escaped."""
+    return "".join(
+        c if c.isascii() and (c.isalnum() or c == "_") else f"_x{ord(c):x}_" for c in text
+    )
+
+
+@dataclass(frozen=True)
+class _SourceAddress:
+    group: str
+    table: str
+    database: str | None
+    schema: str | None
+    identifier: str | None
+
+
+def _source_address(relation: str) -> _SourceAddress:
+    """Where dbt finds *relation*: a source group per database and schema, a table per identifier."""
+    parts = split_qualified(relation)
+    if parts == [relation]:
+        return _SourceAddress("raw", relation, None, None, None)
+    *namespace, identifier = parts
+    schema = namespace[-1] if namespace else None
+    database = namespace[-2] if len(namespace) > 1 else None
+    group = "__".join(["raw", *(_dbt_safe_name(part) for part in namespace)])
+    return _SourceAddress(group, _dbt_safe_name(identifier), database, schema, identifier)
+
+
 def _render_sources_yml(plan: LogicalPlan) -> str:
     source_nodes = sorted(
         node.node_id for node in plan.nodes.values() if node.role == NodeRole.SOURCE
     )
-    payload = {
-        "version": 2,
-        "sources": [
-            {
-                "name": "raw",
-                "tables": [{"name": name} for name in source_nodes],
-            }
-        ],
-    }
+    groups: dict[str, dict[str, object]] = {}
+    for relation in source_nodes:
+        address = _source_address(relation)
+        group = groups.setdefault(address.group, {"name": address.group})
+        if address.database is not None:
+            group["database"] = address.database
+        if address.schema is not None:
+            group["schema"] = address.schema
+        group_quoting = {
+            key: True
+            for key, value in (("database", address.database), ("schema", address.schema))
+            if value is not None and not _DBT_SAFE.fullmatch(value)
+        }
+        if group_quoting:
+            group["quoting"] = group_quoting
+        table: dict[str, object] = {"name": address.table}
+        if address.identifier is not None:
+            table["identifier"] = address.identifier
+            if not _DBT_SAFE.fullmatch(address.identifier):
+                table["quoting"] = {"identifier": True}
+        tables = group.setdefault("tables", [])
+        assert isinstance(tables, list)
+        if table not in tables:
+            tables.append(table)
+    if not groups:
+        groups["raw"] = {"name": "raw", "tables": []}
+    payload = {"version": 2, "sources": list(groups.values())}
     return yaml.safe_dump(payload, sort_keys=False)
 
 
@@ -176,7 +230,10 @@ def _render_model_sql(
     )
     config_header = f"{{{{ config(materialized='{mat}') }}}}\n\n"
     if spec.role == NodeRole.INGESTED and spec.source is not None:
-        source_ref = f"{{{{ source('raw', {_jinja_literal(spec.source.relation)}) }}}}"
+        address = _source_address(spec.source.relation)
+        source_ref = (
+            f"{{{{ source({_jinja_literal(address.group)}, {_jinja_literal(address.table)}) }}}}"
+        )
         return config_header + render_ingested_select_sql(spec, from_relation=source_ref) + "\n"
 
     def resolve_ref(dep: str) -> str:

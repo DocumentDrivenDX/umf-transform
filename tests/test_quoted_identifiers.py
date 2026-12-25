@@ -330,9 +330,62 @@ def test_dotted_relation_is_quoted_per_part_in_every_target(tmp_path: Path) -> N
     compile_documents(_dotted_documents(), out, project_name="p")
     assert "FROM `memory`.`raw`.`orders`" in _text(out, "sql/ingested_orders.sql")
     assert "FROM LIVE.`memory`.`raw`.`orders`" in _text(out, "ldp/sql/ingested_orders.sql")
-    assert "{{ source('raw', 'memory.raw.orders') }}" in _text(
+    assert "{{ source('raw__memory__raw', 'orders') }}" in _text(
         out, "dbt/models/ingested_orders.sql"
     )
+
+
+def _dbt_sources(relations: list[str], tmp_path: Path) -> tuple[dict[str, Any], str]:
+    documents = [
+        _module(
+            f"t{i}",
+            ["order-id"],
+            {
+                "stage": "ingested",
+                "output": {"tableName": f"t{i}"},
+                "source": {"kind": "delimited", "relation": relation},
+            },
+            scalars={"order-id": "integer"},
+        )
+        for i, relation in enumerate(relations)
+    ]
+    out = tmp_path / "c"
+    compile_documents(documents, out, project_name="p")
+    models = "".join(_text(out, f"dbt/models/ingested_t{i}.sql") for i in range(len(relations)))
+    return yaml.safe_load(_text(out, "dbt/models/sources.yml")), models
+
+
+def test_dbt_sources_split_two_and_three_part_relations(tmp_path: Path) -> None:
+    sources, models = _dbt_sources(["raw.orders", "main.raw.line_items", "plain"], tmp_path)
+    by_name = {s["name"]: s for s in sources["sources"]}
+    assert by_name["raw"] == {"name": "raw", "tables": [{"name": "plain"}]}
+    assert by_name["raw__raw"] == {
+        "name": "raw__raw",
+        "schema": "raw",
+        "tables": [{"name": "orders", "identifier": "orders"}],
+    }
+    assert by_name["raw__main__raw"] == {
+        "name": "raw__main__raw",
+        "database": "main",
+        "schema": "raw",
+        "tables": [{"name": "line_items", "identifier": "line_items"}],
+    }
+    assert "{{ source('raw__raw', 'orders') }}" in models
+    assert "{{ source('raw__main__raw', 'line_items') }}" in models
+    assert "{{ source('raw', 'plain') }}" in models
+
+
+def test_dbt_sources_keep_a_quoted_dotted_part_as_the_identifier(tmp_path: Path) -> None:
+    sources, models = _dbt_sources(["main.`Odd.Name`", "`Odd Db`.raw.orders"], tmp_path)
+    by_name = {s["name"]: s for s in sources["sources"]}
+    assert by_name["raw__main"]["tables"] == [
+        {"name": "Odd_x2e_Name", "identifier": "Odd.Name", "quoting": {"identifier": True}}
+    ]
+    odd_db = by_name["raw__Odd_x20_Db__raw"]
+    assert odd_db["database"] == "Odd Db"
+    assert odd_db["quoting"] == {"database": True}
+    assert "{{ source('raw__main', 'Odd_x2e_Name') }}" in models
+    assert "{{ source('raw__Odd_x20_Db__raw', 'orders') }}" in models
 
 
 def test_dotted_relation_runs_on_duckdb(tmp_path: Path) -> None:
