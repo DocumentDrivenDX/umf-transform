@@ -82,7 +82,8 @@ def _run(tmp_path: Path, doc: dict[str, Any], rows: list[dict[str, Any]]) -> dic
     pytest.importorskip("duckdb")
     out = tmp_path / "compiled"
     compile_documents([doc], out, project_name="items_pipe")
-    result = run_committed_artifacts(out, {"raw_items": rows})
+    batch = [{**row, "meta_source_checksum": "h1"} for row in rows]
+    result = run_committed_artifacts(out, {"raw_items": batch})
     return {str(r["item_id"]): r["label"] for r in result.table_rows["ingested_items"]}
 
 

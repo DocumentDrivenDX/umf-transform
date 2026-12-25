@@ -126,10 +126,23 @@ def test_append_adds_rows_and_skips_known_file_hash(tmp_path: Path) -> None:
     ]
 
 
-def test_append_without_upstream_hash_is_refused(tmp_path: Path) -> None:
-    out, engine = _compiled(tmp_path, _append_doc()), DuckDbEngine()
-    with pytest.raises(ValueError, match="append requires the upstream file hash"):
+@pytest.mark.parametrize(("mode", "doc"), [("append", _append_doc()), ("merge", _doc(["seen_at"]))])
+def test_load_without_upstream_hash_is_refused(
+    tmp_path: Path, mode: str, doc: dict[str, Any]
+) -> None:
+    out, engine = _compiled(tmp_path, doc), DuckDbEngine()
+    with pytest.raises(ValueError, match=f"{mode} requires the upstream file hash"):
         _load(out, engine, [_row("1", "a", "1")])
+    assert engine.table_columns("ingested_items") is None
+    _load(out, engine, _stamp([_row("1", "a", "1")], "h1"))
+    before = engine.fetch_rows("ingested_items")
+    mixed = _stamp([_row("2", "b", "1")], "h2") + _stamp([_row("1", "c", "2")], None)
+    with pytest.raises(ValueError, match=f"{mode} requires the upstream file hash"):
+        _load(out, engine, mixed)
+    assert engine.fetch_rows("ingested_items") == before
+    if mode == "merge":
+        ledger = engine.fetch_rows("ingested_items__loaded")
+        assert ledger == [{"meta_source_checksum": "h1"}]
 
 
 def test_gate_failure_leaves_target_intact(tmp_path: Path) -> None:

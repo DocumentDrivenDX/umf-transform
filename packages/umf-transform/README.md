@@ -26,7 +26,29 @@ The table lists entry points, not every exported helper; see `umf_transform.__al
 | `umf-transform validate` | UMF document + JSON rows | Stage-filtered quality result JSON; exit code reflects pass/fail | None (pure-Python executor) |
 | `generate_sample_rows` | UMF document, count, seed, context | Deterministic constraint-aware sample rows | None |
 | `umf-transform export-excel` / `import-excel` (`excel.export_umf_to_workbook` / `import_workbook_to_umf`) | UMF document ↔ reviewed workbook | Review `.xlsx` ↔ canonical UMF JSON; everything is kept and only edited cells and rows change (see Excel review) | openpyxl |
+| `provenance.read_delimited_file` | Delimited file with a header row; optional `load_dt` and `delimiter` | Rows of text values, each stamped with the `meta_*` columns | None |
 | `parse_ingestion_source` / `emit_source_read_plan` | Source spec dict or typed source spec | Validated source spec + deterministic read plan; literal secrets rejected | None |
+
+### Append and merge loads
+
+The mode `merge` may also be spelled `incremental`. The first load creates the table; later loads never delete a key or an appended row. To keep the target between runs, pass `engine=DuckDbEngine(path)`.
+
+- `append` adds the rows whose hash the target does not hold yet and skips the rest.
+- `merge` keeps one row per primary key. Within a batch, `orderBy` picks the row, and duplicates it does not decide fail the load. Between the stored row and a new one, the first by `orderBy` wins; on a tie, or with no `orderBy`, the new row wins. `orderBy` columns must be model columns.
+- `merge` records in the table `<node>__loaded` the hash of each file that still has a row once the batch is down to one row per key, so reloading a recorded file changes nothing, even one whose rows all lost to stored rows. A file whose rows all lost to other files in its own batch is not recorded; loaded again, it still loses only if its `orderBy` values are the same as before. A model column filled from `meta_load_dt` or `meta_snapshot_dt` can rank it higher on a later load, and it then replaces the stored row. Keep that table with the target.
+- Batch columns that no model column reads are ignored; the node's diagnostics name them unless the model has column expressions.
+- The load's quality gate runs on the ingested rows, and an error also leaves the target as it was. A failed raw check raises before the load; with `fail_on_quality_error=False` it is only reported and the load goes on.
+
+Ingested models carry four provenance columns, and models may not declare names starting with `meta_`. Timestamps from `read_delimited_file` are naive UTC.
+
+| Column | Type | Value set by `read_delimited_file` |
+|---|---|---|
+| `meta_source_checksum` | string | SHA-256 of the file bytes |
+| `meta_source_offset` | bigint | Zero-based data row position |
+| `meta_snapshot_dt` | timestamp | File modification time |
+| `meta_load_dt` | timestamp | `load_dt`, default now; one value per call |
+
+Rows from other inputs have NULL in any of these they do not supply.
 
 ## Excel review
 
@@ -41,8 +63,8 @@ The table lists entry points, not every exported helper; see `umf_transform.__al
 
 ## Limits
 
-- Merge and append loads into an existing target need an engine that implements `TransactionalEngine` (`transaction()` and `table_columns()`). Only `DuckDbEngine` does; any other engine, including `SparkSqlEngine`, is refused with `NotImplementedError` naming the supported engines.
-- A load into an existing target refuses a removed column or a changed column type and asks for the table to be migrated first; a new model column is added with NULL on old rows. Append also refuses rows without `meta_source_checksum`, so read files with `provenance.read_delimited_file`.
+- Merge and append loads into an existing target need an engine that implements `TransactionalEngine` (`transaction()` and `table_columns()`). Only `DuckDbEngine` does; any other engine, including `SparkSqlEngine`, is refused with `NotImplementedError` naming the supported engines. The emitted SQL, dbt and LDP files do not implement the append and merge rules.
+- A load into an existing target refuses a removed column or a changed column type and asks for the table to be migrated first; a new model column is added with NULL on old rows. Append and merge also refuse a load with any row lacking `meta_source_checksum`, the file hash that identifies the batch, and change nothing, so read files with `provenance.read_delimited_file`.
 - Formatted casts read only the date or timestamp pattern: `adapter._extract_cast_pattern` accepts a plain string or a cast object's `pattern` member, and the SQL emitters try each pattern with `TRY_TO_TIMESTAMP`. Other cast options such as `dialect`, `locale`, `timezone`, `version`, and `failurePolicy` stay uninterpreted metadata.
 - The Excel review keeps every member, but not every member has a cell. Members without one (unknown members, other modules and records, the module description, core relationship metadata, the `rowCountBetween` and `pattern` quality shorthands, facets other than range, length, precision and scale) are carried in the workbook unchanged and are edited in the source document. So is text a cell cannot hold exactly (over 32,767 characters, or with control characters, carriage returns or `_xHHHH_` sequences): its cell shows a `[kept in workbook: …]` notice that can be replaced or emptied, not edited in part.
 - Renaming rewrites only the record's members and key fields. Removing or renaming searches whole words, so a column with a common name, such as `total`, is often refused.
