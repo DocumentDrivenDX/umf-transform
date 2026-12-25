@@ -81,7 +81,7 @@ flowchart LR
 1. Parses all input documents via `adapter.parse_documents` and builds a validated, cycle-checked `LogicalPlan`.
 2. Emits deterministic `sql/<node_id>.sql` files in topological order.
 3. Emits a complete `dbt/` project (`dbt_project.yml`, `models/sources.yml`, `models/schema.yml`, `models/<node_id>.sql`).
-4. Synthesizes `quality/<table_name>.json` expectation suites and matching `quality/<table_name>.gx.json` Great Expectations exports via `umf_quality.baseline` and `umf_quality.gx_suite`.
+4. Synthesizes `quality/<table_name>.json` expectation suites and matching `quality/<table_name>.gx.json` Great Expectations exports via `umf_quality.baseline` and `umf_quality.gx_suite`. When another document also uses the table name, the files are named by node id.
 5. Emits a Databricks LDP project (`ldp/pipeline.json` plus `ldp/sql/<node_id>.sql` with inline dataset constraints).
 6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact.
 

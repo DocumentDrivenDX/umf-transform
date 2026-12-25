@@ -11,6 +11,7 @@
 ### Dependencies by module id
 
 - A dependency resolves by node id, then table name, then module id, so `{"module": "<module id>"}` works when the module id differs from its `output.tableName`. A module id shared by several documents is refused with the candidate tables. `baseTable` and `joins[].table` stay table names.
+- When documents share a name, each keeps its own quality suite: the suite files are named by node id instead of table name. The committed run evaluates every suite, including those of documents with a custom `nodeId`, and does not create a table-name view where another node has that name. Manifest nodes carry `table_name`.
 
 ### Quality checks on dates and timestamps
 

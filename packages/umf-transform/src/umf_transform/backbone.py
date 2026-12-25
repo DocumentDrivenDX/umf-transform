@@ -260,7 +260,7 @@ def _execute_ingested_node(
     sql_text = (root / f"sql/{node_id}.sql").read_text(encoding="utf-8")
     alias_sql = (
         f"CREATE OR REPLACE VIEW {table_name} AS SELECT * FROM {node_id};"
-        if table_name != node_id
+        if table_name not in nodes_by_id
         else None
     )
     diagnostics: tuple[str, ...] = ()
@@ -394,8 +394,9 @@ def run_committed_artifacts(
             raise ValueError(msg)
 
         table_name = _resolve_table_name(node, files)
-        quality_rel = f"quality/{table_name}.json"
-        suite = _load_quality_suite(root / quality_rel) if quality_rel in files else None
+        suite_rels = (f"quality/{nid}.json", f"quality/{table_name}.json")
+        quality_rel = next((rel for rel in suite_rels if rel in files), None)
+        suite = _load_quality_suite(root / quality_rel) if quality_rel else None
 
         if role == "ingested":
             report, rows = _execute_ingested_node(

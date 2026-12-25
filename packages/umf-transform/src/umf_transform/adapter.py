@@ -476,12 +476,17 @@ def _resolve_dependency(
     raise ValueError(msg)
 
 
+def count_name_uses(specs: Sequence[TableTransformSpec]) -> Counter[str]:
+    """Count how many specs use each name as a node id or table name."""
+    return Counter(name for spec in specs for name in {spec.node_id, spec.table_name})
+
+
 def _name_module_dependencies(specs: Sequence[TableTransformSpec]) -> None:
     """Replace dependencies that match only a module id with that module's table name.
 
     The node id is used instead when another document also uses the table name.
     """
-    uses = Counter(name for spec in specs for name in {spec.node_id, spec.table_name})
+    uses = count_name_uses(specs)
     specs_by_module: dict[str, list[TableTransformSpec]] = {}
     for spec in specs:
         specs_by_module.setdefault(spec.module_id, []).append(spec)
@@ -563,6 +568,7 @@ __all__ = [
     "SurvivorshipSpec",
     "TableTransformSpec",
     "build_logical_plan",
+    "count_name_uses",
     "parse_documents",
     "parse_transform_document",
 ]

@@ -11,7 +11,7 @@ from typing import Any
 from umf_quality.baseline import generate_baseline_suite
 from umf_quality.gx_suite import export_gx_suite
 from umf_quality.models import ExpectationSuite
-from umf_transform.adapter import TableTransformSpec, parse_documents
+from umf_transform.adapter import TableTransformSpec, count_name_uses, parse_documents
 from umf_transform.emitters.dbt import emit_dbt_project
 from umf_transform.emitters.ldp import emit_ldp_project
 from umf_transform.emitters.sql import emit_sql_for_spec
@@ -24,8 +24,12 @@ def _write_deterministic(path: Path, content: str) -> tuple[str, int]:
     return hashlib.sha256(encoded).hexdigest(), len(encoded)
 
 
-def _load_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
-    if spec is None or spec.source is None or spec.source.mode not in {"incremental", "append"}:
+def _spec_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
+    return {} if spec is None else {"table_name": spec.table_name, **_load_entry(spec)}
+
+
+def _load_entry(spec: TableTransformSpec) -> dict[str, Any]:
+    if spec.source is None or spec.source.mode not in {"incremental", "append"}:
         return {}
     merge = spec.source.mode == "incremental"
     has_expression = any(col.expression for col in spec.columns)
@@ -55,6 +59,7 @@ def compile_documents(
 
     specs, plan = parse_documents(documents)
     specs_by_node = {spec.node_id: spec for spec in specs}
+    name_uses = count_name_uses(specs)
     ordered_ids = plan.topological_order()
 
     pending_files: dict[str, str] = {}
@@ -71,10 +76,11 @@ def compile_documents(
             context=spec.role.value,
         )
         suites_by_node[spec.node_id] = suite
-        pending_files[f"quality/{spec.table_name}.json"] = (
+        suite_name = spec.table_name if name_uses[spec.table_name] == 1 else spec.node_id
+        pending_files[f"quality/{suite_name}.json"] = (
             json.dumps(suite.to_dict(), indent=2, sort_keys=True) + "\n"
         )
-        pending_files[f"quality/{spec.table_name}.gx.json"] = (
+        pending_files[f"quality/{suite_name}.gx.json"] = (
             json.dumps(export_gx_suite(suite), indent=2, sort_keys=True) + "\n"
         )
 
@@ -106,7 +112,7 @@ def compile_documents(
                 "role": plan.nodes[nid].role.value,
                 "depends_on": sorted(plan.nodes[nid].depends_on),
                 "fanout": plan.fanout(nid),
-                **_load_entry(specs_by_node.get(nid)),
+                **_spec_entry(specs_by_node.get(nid)),
             }
             for nid in ordered_ids
         ],

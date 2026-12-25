@@ -16,6 +16,7 @@ from umf_quality import (
     Severity,
     TabularQualityExecutor,
 )
+from umf_transform.backbone import run_committed_artifacts
 from umf_transform.compile import compile_documents
 
 
@@ -523,21 +524,34 @@ def test_dependency_by_module_id(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("other", [{"nodeId": "customers"}, {"output": {"tableName": "customers"}}])
-def test_module_dependency_keeps_its_node_when_the_table_name_is_shared(
+def test_module_dependency_and_quality_gates_with_a_shared_name(
     tmp_path: Path, other: dict[str, Any]
 ) -> None:
     summary: Any = _customer_order_summary_doc()
     module = summary["modules"][0]
     ext = {"stage": "gold", "dependencies": [{"module": "cust"}], **other}
     module["extensions"]["umf.transform"] = ext
-    module["elements"] = [{"id": "customer_id", "kind": "field", "scalarType": "string"}]
-    manifest = compile_documents([_cust_module_doc(), summary], tmp_path)
+    customer_id = {"id": "customer_id", "kind": "field", "scalarType": "string"}
+    module["elements"] = [customer_id | {"allowedValues": [{"string": "C-1"}]}]
+    customers = _cust_module_doc()
+    customers["modules"][0]["extensions"]["umf.transform"]["ingestion"] = {"mode": "overwrite"}
+    manifest = compile_documents([customers, summary], tmp_path)
 
     [gold] = [node for node in manifest["nodes"] if node["role"] == "gold"]
     assert gold["depends_on"] == ["ingested_customers"]
     for path in ("sql", "dbt/models", "ldp/sql"):
         text = (tmp_path / path / f"{gold['node_id']}.sql").read_text(encoding="utf-8")
         assert "ingested_customers" in text
+
+    row = {"customer_id": "C-1", "tier": "standard", "signup_date": "2026-01-15"}
+    result = run_committed_artifacts(tmp_path, {"raw_customers": [row]})
+    assert result.table_rows[gold["node_id"]] == [{"customer_id": "C-1"}]
+    for bad, node_id in (
+        ({"tier": "unlisted"}, "ingested_customers"),
+        ({"customer_id": "C-2"}, gold["node_id"]),
+    ):
+        with pytest.raises(ValueError, match=f"quality check failed for {node_id}:.*in_set"):
+            run_committed_artifacts(tmp_path, {"raw_customers": [row | bad]})
 
 
 def test_ambiguous_module_id_dependency_is_refused(tmp_path: Path) -> None:

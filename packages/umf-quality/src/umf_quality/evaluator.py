@@ -69,7 +69,8 @@ def _comparable(value: Any, cell_type: type) -> Any:
     """Convert a cell or string literal for comparison with *cell_type* cells.
 
     Naive datetimes count as UTC. Aware ones get their fixed offset, since Python never treats
-    a time in a DST fold as equal to the same instant in another zone. A literal that cannot be parsed is returned as is.
+    a time in a DST fold as equal to the same instant in another zone. A literal that cannot be
+    parsed is returned as is.
     """
     try:
         if issubclass(cell_type, datetime.datetime):
