@@ -16,9 +16,15 @@ from typing import Any
 
 from umf_quality.models import SuiteResult
 from umf_transform.provenance import PROVENANCE_COLUMNS
+from umf_transform.sql_identifiers import quote_spark
 from umf_transform.sql_runtime import SqlEngine, TransactionalEngine, require_transactions
 
 CHECKSUM = "meta_source_checksum"
+_CHECKSUM = quote_spark(CHECKSUM)
+
+
+def _q(name: str) -> str:
+    return quote_spark(name, limit_bytes=False)
 
 
 @dataclass(frozen=True)
@@ -89,24 +95,24 @@ def undeclared_columns(
 
 
 def _select_all(cols: Sequence[str], relation: str, where: str = "", lead: str = "") -> str:
-    return f"SELECT {lead}{', '.join(cols)} FROM {relation}{where}"
+    return f"SELECT {lead}{', '.join(cols)} FROM {_q(relation)}{where}"
 
 
 def _merge_sql(
     node_id: str, plan: LoadPlan, cols: Sequence[str], existing: Sequence[str], nxt: str, batch: str
 ) -> str:
-    ledger = f"{node_id}__loaded"
+    ledger = _q(f"{node_id}__loaded")
     fresh = _select_all(
         cols,
         batch,
-        f" WHERE {CHECKSUM} IS NULL OR {CHECKSUM} NOT IN (SELECT {CHECKSUM} FROM {ledger})",
+        f" WHERE {_CHECKSUM} IS NULL OR {_CHECKSUM} NOT IN (SELECT {_CHECKSUM} FROM {ledger})",
         lead="0 AS _src, ",
     )
     order = ", ".join(p for p in (plan.order_by, "_src") if p)
-    part = ", ".join(plan.keys)
+    part = ", ".join(_q(key) for key in plan.keys)
     union = f"{_select_all(existing, node_id, lead='1 AS _src, ')} UNION ALL {fresh}"
     return (
-        f"CREATE TABLE {nxt} AS SELECT {', '.join(cols)} FROM ("
+        f"CREATE TABLE {_q(nxt)} AS SELECT {', '.join(cols)} FROM ("
         f"SELECT {', '.join(cols)}, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {order}) "
         f"AS _rn FROM ({union})) WHERE _rn = 1"
     )
@@ -115,9 +121,9 @@ def _merge_sql(
 def _append_sql(
     node_id: str, cols: Sequence[str], existing: Sequence[str], nxt: str, batch: str
 ) -> str:
-    seen = f"SELECT {CHECKSUM} FROM {node_id} WHERE {CHECKSUM} IS NOT NULL"
-    new = _select_all(cols, batch, f" WHERE {CHECKSUM} NOT IN ({seen})")
-    return f"CREATE TABLE {nxt} AS {_select_all(existing, node_id)} UNION ALL {new}"
+    seen = f"SELECT {_CHECKSUM} FROM {_q(node_id)} WHERE {_CHECKSUM} IS NOT NULL"
+    new = _select_all(cols, batch, f" WHERE {_CHECKSUM} NOT IN ({seen})")
+    return f"CREATE TABLE {_q(nxt)} AS {_select_all(existing, node_id)} UNION ALL {new}"
 
 
 def _validate_plan(node_id: str, plan: LoadPlan) -> None:
@@ -137,7 +143,7 @@ def _precheck(node_id: str, plan: LoadPlan, batch_sql: str, raw_rows: Sequence[A
             f"{node_id}: append requires the upstream file hash ({CHECKSUM}) on every row so "
             "a re-run can be recognised; read the input with read_delimited_file"
         )
-    if f"CREATE OR REPLACE TABLE {node_id} AS" not in batch_sql:
+    if f"CREATE OR REPLACE TABLE {_q(node_id)} AS" not in batch_sql:
         raise ValueError(f"{node_id}: committed SQL does not define the table")
 
 
@@ -145,16 +151,18 @@ def _build_result(
     engine: TransactionalEngine, node_id: str, plan: LoadPlan, batch_sql: str
 ) -> list[dict[str, Any]]:
     batch, nxt = f"{node_id}__batch", f"{node_id}__next"
-    marker = f"CREATE OR REPLACE TABLE {node_id} AS"
-    engine.execute_model(node_id, batch_sql.replace(marker, f"CREATE TABLE {batch} AS"))
+    marker = f"CREATE OR REPLACE TABLE {_q(node_id)} AS"
+    engine.execute_model(node_id, batch_sql.replace(marker, f"CREATE TABLE {_q(batch)} AS"))
     batch_cols = engine.table_columns(batch) or {}
     target_cols = engine.table_columns(node_id)
-    cols = list(batch_cols)
+    cols = [_q(c) for c in batch_cols]
     if target_cols is None:
-        build = f"CREATE TABLE {nxt} AS {_select_all(cols, batch)}"
+        build = f"CREATE TABLE {_q(nxt)} AS {_select_all(cols, batch)}"
     else:
         added = dict(_check_schema(node_id, target_cols, batch_cols))
-        existing = [f"CAST(NULL AS {added[c]}) AS {c}" if c in added else c for c in cols]
+        existing = [
+            f"CAST(NULL AS {added[c]}) AS {_q(c)}" if c in added else _q(c) for c in batch_cols
+        ]
         build = (
             _merge_sql(node_id, plan, cols, existing, nxt, batch)
             if plan.mode == "merge"
@@ -162,7 +170,7 @@ def _build_result(
         )
     if plan.mode == "merge":
         engine.execute_model(
-            node_id, f"CREATE TABLE IF NOT EXISTS {node_id}__loaded ({CHECKSUM} VARCHAR)"
+            node_id, f"CREATE TABLE IF NOT EXISTS {_q(f'{node_id}__loaded')} ({_CHECKSUM} VARCHAR)"
         )
     engine.execute_model(node_id, build)
     return engine.fetch_rows(nxt)
@@ -191,6 +199,7 @@ def load_batch(
         f"{node_id}: ignored undeclared column {name!r} in the batch"
         for name in undeclared_columns(tx_engine, plan, raw_table)
     )
+    ledger, batch, nxt = (_q(f"{node_id}__{part}") for part in ("loaded", "batch", "next"))
     gate: SuiteResult | None = None
     try:
         with tx_engine.transaction():
@@ -201,13 +210,13 @@ def load_batch(
             if plan.mode == "merge":
                 tx_engine.execute_model(
                     node_id,
-                    f"INSERT INTO {node_id}__loaded SELECT DISTINCT {CHECKSUM} "
-                    f"FROM {node_id}__batch WHERE {CHECKSUM} IS NOT NULL AND {CHECKSUM} "
-                    f"NOT IN (SELECT {CHECKSUM} FROM {node_id}__loaded)",
+                    f"INSERT INTO {ledger} SELECT DISTINCT {_CHECKSUM} "
+                    f"FROM {batch} WHERE {_CHECKSUM} IS NOT NULL AND {_CHECKSUM} "
+                    f"NOT IN (SELECT {_CHECKSUM} FROM {ledger})",
                 )
-            tx_engine.execute_model(node_id, f"DROP TABLE IF EXISTS {node_id}")
-            tx_engine.execute_model(node_id, f"ALTER TABLE {node_id}__next RENAME TO {node_id}")
-            tx_engine.execute_model(node_id, f"DROP TABLE {node_id}__batch")
+            tx_engine.execute_model(node_id, f"DROP TABLE IF EXISTS {_q(node_id)}")
+            tx_engine.execute_model(node_id, f"ALTER TABLE {nxt} RENAME TO {_q(node_id)}")
+            tx_engine.execute_model(node_id, f"DROP TABLE {batch}")
             if alias_sql:
                 tx_engine.execute_model(node_id, alias_sql)
     except GateRefusedError:

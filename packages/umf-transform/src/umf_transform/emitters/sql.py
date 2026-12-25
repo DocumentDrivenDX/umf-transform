@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from umf_transform.adapter import ColumnTransform, TableTransformSpec
 from umf_transform.ir import LogicalPlan, NodeRole
 from umf_transform.provenance import PROVENANCE_COLUMNS
+from umf_transform.sql_identifiers import quote_spark as q
 
 _SQL_SCALAR_TYPE = {
     "string": "STRING",
@@ -22,6 +23,14 @@ _SQL_SCALAR_TYPE = {
 }
 
 _TYPED_SOURCE_KINDS = {"parquet", "delta", "table"}
+
+
+def _comment_text(text: str) -> str:
+    return text.replace("\r", "\\r").replace("\n", "\\n")
+
+
+def _string_literal(text: str) -> str:
+    return text.replace("'", "''")
 
 
 def sql_type_for(col: ColumnTransform) -> str:
@@ -53,9 +62,9 @@ def _temporal_formats(col: ColumnTransform) -> list[str]:
 
 def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> str:
     """Build deterministic SQL cast expression for one column."""
-    src = col.source_column or col.name
     if col.expression:
         return col.expression
+    src = q(col.source_column or col.name)
     formats = _temporal_formats(col)
     if formats:
         return _temporal_cast_sql(src, col.scalar_type, formats)
@@ -70,14 +79,19 @@ def render_ingested_select_sql(
     *,
     from_relation: str,
 ) -> str:
-    """Render the raw->ingested SELECT query (shared by SQL and dbt emitters)."""
+    """Render the raw->ingested SELECT query (shared by SQL and dbt emitters).
+
+    *from_relation* is SQL text: a quoted identifier or a templated reference.
+    """
     source_kind = spec.source.kind if spec.source is not None else "delimited"
     projections = [
-        f"    {cast_column_sql(col, source_kind=source_kind)} AS {col.name}" for col in spec.columns
+        f"    {cast_column_sql(col, source_kind=source_kind)} AS {q(col.name)}"
+        for col in spec.columns
     ]
     if projections:
         projections += [
-            f"    CAST({name} AS {sql_type}) AS {name}" for name, sql_type in PROVENANCE_COLUMNS
+            f"    CAST({q(name)} AS {sql_type}) AS {q(name)}"
+            for name, sql_type in PROVENANCE_COLUMNS
         ]
     select_body = ",\n".join(projections) if projections else "    *"
     has_dedup = (
@@ -96,29 +110,32 @@ def _render_merge_select(spec: TableTransformSpec, select_body: str, from_relati
     pk = list(spec.primary_key)
     order = spec.source.order_by
     extras = [e.column for e in order if spec.columns and e.column not in by_name]
-    typed_body = ",\n".join([select_body, *(f"    {c} AS {c}" for c in extras)])
+    typed_body = ",\n".join([select_body, *(f"    {q(c)} AS {q(c)}" for c in extras)])
     col_names = (
-        ", ".join([*(col.name for col in spec.columns), *(n for n, _ in PROVENANCE_COLUMNS)])
+        ", ".join(
+            q(n) for n in [*(c.name for c in spec.columns), *(n for n, _ in PROVENANCE_COLUMNS)]
+        )
         if spec.columns
         else "*"
     )
 
     bad: list[str] = []
     for key in pk:
-        bad.append(f"{key} IS NULL")
+        bad.append(f"{q(key)} IS NULL")
         col = by_name.get(key)
         if col is None or sql_type_for(col) == "STRING":
-            bad.append(f"CAST({key} AS STRING) = ''")
-    pk_cols = ", ".join(pk)
+            bad.append(f"CAST({q(key)} AS STRING) = ''")
+    pk_cols = ", ".join(q(key) for key in pk)
     if order:
         order_sql = ", ".join(e.sql() for e in order)
-        order_cols = ", ".join(e.column for e in order)
+        order_cols = ", ".join(q(e.column) for e in order)
         rank = f"RANK() OVER (PARTITION BY {pk_cols} ORDER BY {order_sql})"
         ties = f"COUNT(*) OVER (PARTITION BY {pk_cols}, {order_cols})"
     else:
         rank = "1"
         ties = f"COUNT(*) OVER (PARTITION BY {pk_cols})"
-    node = spec.node_id
+    node = _string_literal(spec.node_id)
+    pk_text = _string_literal(", ".join(pk))
     return (
         "WITH typed AS (\n"
         "    SELECT\n"
@@ -136,7 +153,7 @@ def _render_merge_select(spec: TableTransformSpec, select_body: str, from_relati
         "FROM ranked\n"
         "WHERE _rk = 1 AND CASE\n"
         f"    WHEN _key_bad THEN raise_error('{node}: NULL or empty primary key value after casting"
-        f" ({', '.join(pk)})')\n"
+        f" ({pk_text})')\n"
         f"    WHEN _ties > 1 THEN raise_error('{node}: duplicate key in one batch not decided by"
         " orderBy')\n"
         "    ELSE TRUE\n"
@@ -160,10 +177,10 @@ def _survivorship_expr_map(spec: TableTransformSpec) -> dict[str, str]:
 
 def _resolved_relation(ref: str, original: str, alias: str | None) -> str:
     if alias:
-        return f"{ref} AS {alias}"
-    if ref != original:
+        return f"{ref} AS {q(alias)}"
+    if ref != q(original):
         # Keep qualifiers in 'on'/expressions usable after a physical-name rewrite.
-        return f"{ref} AS {original}"
+        return f"{ref} AS {q(original)}"
     return ref
 
 
@@ -183,12 +200,16 @@ def render_curated_select_sql(
     *,
     relation_resolver: Callable[[str], str],
 ) -> str:
-    """Render a curated/gold derivation & survivorship SELECT query."""
+    """Render a curated/gold derivation & survivorship SELECT query.
+
+    *relation_resolver* maps a dependency name to its SQL text: a quoted
+    identifier or a templated reference.
+    """
     surv_map = _survivorship_expr_map(spec)
     projections: list[str] = []
     for col in spec.columns:
-        expr = surv_map.get(col.name) or col.expression or col.source_column or col.name
-        projections.append(f"    {_curated_cast_sql(col, expr)} AS {col.name}")
+        expr = surv_map.get(col.name) or col.expression or q(col.source_column or col.name)
+        projections.append(f"    {_curated_cast_sql(col, expr)} AS {q(col.name)}")
     select_body = ",\n".join(projections) if projections else "    *"
 
     base_source = spec.base_table or (
@@ -214,15 +235,14 @@ def render_curated_select_sql(
 
 def emit_ingested_sql(spec: TableTransformSpec, *, source_expr: str | None = None) -> str:
     """Emit a standalone committed SQL script for an ingested model."""
-    from_rel = source_expr or (
-        spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
-    )
+    relation = spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
+    from_rel = source_expr or q(relation)
     select_sql = render_ingested_select_sql(spec, from_relation=from_rel)
     return (
-        f"-- Model: {spec.node_id}\n"
+        f"-- Model: {_comment_text(spec.node_id)}\n"
         f"-- Role: {spec.role.value}\n"
-        f"-- Source: {from_rel}\n"
-        f"CREATE OR REPLACE TABLE {spec.node_id} AS\n"
+        f"-- Source: {_comment_text(source_expr or relation)}\n"
+        f"CREATE OR REPLACE TABLE {q(spec.node_id)} AS\n"
         f"{select_sql};\n"
     )
 
@@ -233,14 +253,14 @@ def emit_curated_sql(
     relation_resolver: Callable[[str], str] | None = None,
 ) -> str:
     """Emit a standalone committed SQL script for a curated/gold model."""
-    resolver = relation_resolver or (lambda dep: dep)
+    resolver = relation_resolver or q
     select_sql = render_curated_select_sql(spec, relation_resolver=resolver)
     deps_comment = ", ".join(spec.dependencies) if spec.dependencies else "none"
     return (
-        f"-- Model: {spec.node_id}\n"
+        f"-- Model: {_comment_text(spec.node_id)}\n"
         f"-- Role: {spec.role.value}\n"
-        f"-- Dependencies: {deps_comment}\n"
-        f"CREATE OR REPLACE TABLE {spec.node_id} AS\n"
+        f"-- Dependencies: {_comment_text(deps_comment)}\n"
+        f"CREATE OR REPLACE TABLE {q(spec.node_id)} AS\n"
         f"{select_sql};\n"
     )
 
@@ -257,7 +277,7 @@ def emit_sql_for_spec(
         return emit_ingested_sql(spec)
     return emit_curated_sql(
         spec,
-        relation_resolver=lambda dep: dep if dep in specs_by_node else by_table.get(dep, dep),
+        relation_resolver=lambda dep: q(dep if dep in specs_by_node else by_table.get(dep, dep)),
     )
 
 

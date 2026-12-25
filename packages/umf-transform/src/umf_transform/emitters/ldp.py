@@ -24,6 +24,7 @@ from umf_transform.emitters.sql import (
     render_ingested_select_sql,
 )
 from umf_transform.ir import LogicalPlan, NodeRole
+from umf_transform.sql_identifiers import quote_spark as q
 
 _IDENT_RE = re.compile(r"[^A-Za-z0-9_]+")
 
@@ -46,7 +47,7 @@ class LdpExpectation:
 
     def render(self) -> str:
         """Render ``CONSTRAINT <name> EXPECT (<predicate>) [ON VIOLATION <action>]``."""
-        clause = f"CONSTRAINT {self.name} EXPECT ({self.predicate})"
+        clause = f"CONSTRAINT {q(self.name, limit_bytes=False)} EXPECT ({self.predicate})"
         if self.on_violation is OnViolation.WARN:
             return clause
         return f"{clause} ON VIOLATION {self.on_violation.value}"
@@ -62,6 +63,10 @@ class LdpProjectFiles:
 def _sanitize_ident(raw: str) -> str:
     cleaned = _IDENT_RE.sub("_", raw).strip("_")
     return cleaned or "col"
+
+
+def _comment_text(text: str) -> str:
+    return text.replace("\r", "\\r").replace("\n", "\\n")
 
 
 def _sql_literal(value: Any) -> str:
@@ -111,6 +116,7 @@ def _build_predicate(
     kwargs: Mapping[str, Any],
 ) -> tuple[str, str] | None:
     safe_col = _sanitize_ident(col)
+    col = q(col)
     result: tuple[str, str] | None = None
     if etype == "expect_column_values_to_not_be_null":
         result = (f"not_null_{safe_col}", f"{col} IS NOT NULL")
@@ -217,7 +223,7 @@ def _render_dataset_sql(
         from_rel = spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
         is_streaming = spec.source is not None and spec.source.mode == "incremental"
         dataset_kind = "STREAMING TABLE" if is_streaming else "MATERIALIZED VIEW"
-        live_source = f"STREAM(LIVE.{from_rel})" if is_streaming else f"LIVE.{from_rel}"
+        live_source = f"STREAM(LIVE.{q(from_rel)})" if is_streaming else f"LIVE.{q(from_rel)}"
         select_sql = render_ingested_select_sql(spec, from_relation=live_source)
     else:
         dataset_kind = (
@@ -226,17 +232,17 @@ def _render_dataset_sql(
 
         def resolve_live(dep: str) -> str:
             if dep in by_node:
-                return f"LIVE.{dep}"
+                return f"LIVE.{q(dep)}"
             if dep in by_table:
-                return f"LIVE.{by_table[dep].node_id}"
-            return f"LIVE.{dep}"
+                return f"LIVE.{q(by_table[dep].node_id)}"
+            return f"LIVE.{q(dep)}"
 
         select_sql = render_curated_select_sql(spec, relation_resolver=resolve_live)
 
     lines = [
-        f"-- Dataset: {spec.node_id}",
+        f"-- Dataset: {_comment_text(spec.node_id)}",
         f"-- Role: {spec.role.value}",
-        f"CREATE OR REFRESH {dataset_kind} {spec.node_id}",
+        f"CREATE OR REFRESH {dataset_kind} {q(spec.node_id)}",
     ]
     if constraints:
         lines.append("(")

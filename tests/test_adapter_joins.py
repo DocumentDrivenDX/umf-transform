@@ -10,6 +10,7 @@ import pytest
 
 from umf_transform.adapter import JoinSpec, parse_transform_document
 from umf_transform.emitters.sql import render_curated_select_sql
+from umf_transform.sql_identifiers import quote_spark
 
 
 def _summary_doc(join: dict[Any, Any]) -> dict[str, Any]:
@@ -76,8 +77,8 @@ def test_join_with_condition_is_parsed_and_rendered() -> None:
         _summary_doc({"table": "orders", "alias": "o", "on": " c.customer_id = o.customer_id "})
     )
     assert spec.joins[0].on == "c.customer_id = o.customer_id"
-    sql = render_curated_select_sql(spec, relation_resolver=lambda name: name)
-    assert "LEFT JOIN orders AS o ON c.customer_id = o.customer_id" in sql
+    sql = render_curated_select_sql(spec, relation_resolver=quote_spark)
+    assert "LEFT JOIN `orders` AS `o` ON c.customer_id = o.customer_id" in sql
 
 
 @pytest.mark.parametrize("on", [None, "", "   "])
@@ -99,8 +100,8 @@ def test_cross_join_may_omit_condition() -> None:
     )
     assert spec.joins[0].join_type == "CROSS"
     assert spec.joins[0].on == ""
-    sql = render_curated_select_sql(spec, relation_resolver=lambda name: name)
-    assert "CROSS JOIN orders AS o" in sql
+    sql = render_curated_select_sql(spec, relation_resolver=quote_spark)
+    assert "CROSS JOIN `orders` AS `o`" in sql
     assert " ON " not in sql
 
 
@@ -200,8 +201,8 @@ def test_invalid_alias_is_refused(alias: object) -> None:
 def test_join_without_alias_renders_without_as() -> None:
     spec = parse_transform_document(_summary_doc({"table": "orders", "on": "a = b"}))
     assert spec.joins[0].alias is None
-    sql = render_curated_select_sql(spec, relation_resolver=lambda name: name)
-    assert "LEFT JOIN orders ON a = b" in sql
+    sql = render_curated_select_sql(spec, relation_resolver=quote_spark)
+    assert "LEFT JOIN `orders` ON a = b" in sql
 
 
 def test_no_alias_keeps_qualifiers_in_scope_after_relation_rewrite() -> None:
@@ -212,10 +213,11 @@ def test_no_alias_keeps_qualifiers_in_scope_after_relation_rewrite() -> None:
     assert spec.joins[0].alias is None
 
     resolved = {"customers": "ingested_customers", "orders": "ingested_orders"}
-    sql = render_curated_select_sql(spec, relation_resolver=resolved.__getitem__)
-    assert "FROM ingested_customers AS customers" in sql
+    sql = render_curated_select_sql(spec, relation_resolver=lambda n: quote_spark(resolved[n]))
+    assert "FROM `ingested_customers` AS `customers`" in sql
     assert (
-        "LEFT JOIN ingested_orders AS orders ON customers.customer_id = orders.customer_id" in sql
+        "LEFT JOIN `ingested_orders` AS `orders` ON customers.customer_id = orders.customer_id"
+        in sql
     )
 
 

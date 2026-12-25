@@ -6,6 +6,7 @@ Imports strictly inward from ``ir``, ``schema_facts``, ``adapter``, and
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -24,6 +25,9 @@ from umf_transform.schema_facts import (
     column_tests,
     primary_key_columns,
 )
+from umf_transform.sql_identifiers import check_identifier, quote_spark
+
+_PLAIN_YAML = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .-]*")
 
 
 @dataclass(frozen=True)
@@ -41,7 +45,21 @@ def _yaml_scalar(value: object) -> str:
         return repr(value)
     text = str(value)
     escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+    escaped = escaped.replace("\n", "\\n").replace("\r", "\\r")
     return f'"{escaped}"'
+
+
+def _jinja_literal(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
+def _yaml_name(name: str) -> str:
+    """Render a name as a YAML scalar that reads back as exactly *name*."""
+    check_identifier(name)
+    if name == name.strip() and yaml.safe_load(name) == name and _PLAIN_YAML.fullmatch(name):
+        return name
+    return _yaml_scalar(name)
 
 
 def _render_column_tests(tests: list[ColumnTest]) -> list[str]:
@@ -53,8 +71,8 @@ def _render_column_tests(tests: list[ColumnTest]) -> list[str]:
             lines.extend([
                 "          - relationships:",
                 "              arguments:",
-                f"                to: ref('{test.to_model}')",
-                f"                field: {test.to_field}",
+                f"                to: ref({_jinja_literal(test.to_model)})",
+                f"                field: {_yaml_scalar(quote_spark(test.to_field))}",
             ])
         elif test.kind == "accepted_values" and test.values is not None:
             rendered = "[" + ", ".join(_yaml_scalar(v) for v in test.values) + "]"
@@ -124,7 +142,8 @@ def _render_schema_yml(
             continue
         lines.append("    columns:")
         for contract in contracts:
-            lines.append(f"      - name: {contract.name}")
+            lines.append(f"      - name: {_yaml_name(contract.name)}")
+            lines.append("        quote: true")
             col_tests = tests_by_col.get(contract.name, [])
             not_null = contract.not_null or contract.name in pk_columns
             if not_null or col_tests:
@@ -157,15 +176,15 @@ def _render_model_sql(
     )
     config_header = f"{{{{ config(materialized='{mat}') }}}}\n\n"
     if spec.role == NodeRole.INGESTED and spec.source is not None:
-        source_ref = f"{{{{ source('raw', '{spec.source.relation}') }}}}"
+        source_ref = f"{{{{ source('raw', {_jinja_literal(spec.source.relation)}) }}}}"
         return config_header + render_ingested_select_sql(spec, from_relation=source_ref) + "\n"
 
     def resolve_ref(dep: str) -> str:
         if dep in by_node:
-            return f"{{{{ ref('{dep}') }}}}"
+            return f"{{{{ ref({_jinja_literal(dep)}) }}}}"
         if dep in by_table:
-            return f"{{{{ ref('{by_table[dep].node_id}') }}}}"
-        return dep
+            return f"{{{{ ref({_jinja_literal(by_table[dep].node_id)}) }}}}"
+        return quote_spark(dep)
 
     return config_header + render_curated_select_sql(spec, relation_resolver=resolve_ref) + "\n"
 
