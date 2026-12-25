@@ -9,6 +9,10 @@
 - `append` skips batches whose hash the target already holds. `merge` keeps one row per primary key, chosen by `orderBy`: duplicates within a batch that it does not decide fail the load, and a tie between the stored row and a new one goes to the new row. It records in `<node>__loaded` the hash of each file with a row left after the batch is reduced to one row per key, so a reloaded file that is recorded changes nothing. An unrecorded file stays out only if its `orderBy` values are the same on reload, which a column filled from `meta_load_dt` or `meta_snapshot_dt` does not ensure.
 - Ingested models carry `meta_source_checksum`, `meta_source_offset`, `meta_snapshot_dt` and `meta_load_dt`; the `meta_` prefix is reserved. `provenance.read_delimited_file` reads a delimited file and fills them.
 
+### Changed: input columns take their type from the document
+
+- The type of a raw column no longer depends on the other rows of its batch. From a text source (every source kind except `parquet`, `delta` and `table`) every raw column is text, also for Python values, as from a file: Decimal values load exactly instead of through a float, a string key fed Decimal `5` and `5.0` is now two rows, and an expression that needs a number must cast the column itself. From a typed source a raw column has the declared type of the model column it feeds; a value that type cannot hold, digits beyond its scale included, fails the run and names the column, as does a raw column declared with two types. A Decimal in a column of a typed source that no model column declares is refused: declare it as decimal with precision and scale. A timestamp with a time zone is converted to UTC. `SqlEngine.register_rows` takes the raw column types as a third argument, and the manifest has a new `raw_types` key: recompile artifacts made by an earlier version.
+
 ### Compile, quality gates and values
 
 - A document is refused when its `nodeId` or `tableName` is `.`, `..` or contains a path separator, and compile writes nothing when an output path would leave the output directory.

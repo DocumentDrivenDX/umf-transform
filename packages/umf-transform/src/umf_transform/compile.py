@@ -16,7 +16,7 @@ from umf_quality.models import Expectation, ExpectationSuite, QualityStage
 from umf_transform.adapter import TableTransformSpec, parse_documents
 from umf_transform.emitters.dbt import emit_dbt_project
 from umf_transform.emitters.ldp import emit_ldp_project
-from umf_transform.emitters.sql import emit_sql_for_spec
+from umf_transform.emitters.sql import emit_sql_for_spec, raw_column_types
 from umf_transform.ir import NodeRole
 
 
@@ -39,6 +39,8 @@ def _spec_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
     if spec is None:
         return {}
     entry: dict[str, Any] = {"table_name": spec.table_name}
+    if spec.role == NodeRole.INGESTED:
+        entry["raw_types"] = raw_column_types(spec)
     if spec.source is None or spec.source.mode not in {"incremental", "append"}:
         return entry
     merge = spec.source.mode == "incremental"

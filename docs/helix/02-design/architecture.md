@@ -61,12 +61,14 @@ flowchart LR
 
   SQLRT["umf_transform.sql_runtime (SqlEngine, TransactionalEngine)"] --> INCR["umf_transform.incremental"]
   PROV --> INCR
+  PROV --> RAWROWS["umf_transform.raw_rows"]
+  RAWROWS --> SQLRT
   QEXEC --> BACKBONE
   INCR --> BACKBONE["umf_transform.backbone"]
   PROV --> BACKBONE
   SQLRT --> BACKBONE
   BACKBONE --> CONF["umf_transform.conformance"]
-  PROV --> CONF
+  RAWROWS --> CONF
   SQLRT --> CONF
   SPEXEC --> CONF
   SPPROF --> BOOT["umf_transform.bootstrap"]
@@ -103,7 +105,7 @@ flowchart LR
 3. Emits a complete `dbt/` project (`dbt_project.yml`, `models/sources.yml`, `models/schema.yml`, `models/<node_id>.sql`).
 4. Synthesizes `quality/<table_name>.json` expectation suites and matching `quality/<table_name>.gx.json` Great Expectations exports via `umf_quality.baseline` and `umf_quality.gx_suite`.
 5. Emits a Databricks LDP project (`ldp/pipeline.json` plus `ldp/sql/<node_id>.sql` with inline dataset constraints).
-6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact. Each non-source node records its `table_name`, which names its `quality/<table_name>.json` suite; node ids and table names must be unique, ignoring case, and no table name may be the node id of another model; no two models may write the same quality file.
+6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact. Each non-source node records its `table_name`, which names its `quality/<table_name>.json` suite; node ids and table names must be unique, ignoring case, and no table name may be the node id of another model; no two models may write the same quality file. Each ingested node records `raw_types`: the declared SQL type of each raw column that a plain model column reads, or `null` for a source that arrives as text.
 
 ## Incremental Load and Provenance
 
@@ -119,6 +121,7 @@ flowchart LR
 
 - `ingestion`: typed, validated source specs (delimited, Parquet, JSON, JDBC) with literal secrets rejected, and deterministic read plans. Runtime layer; imports nothing else in the package.
 - `sql_runtime`: the `SqlEngine` and `TransactionalEngine` protocols, `DuckDbEngine`, and the Spark-to-DuckDB SQL adaptation. Runtime layer.
+- `raw_rows`: the column types and converted cells of a raw table, from the `raw_types` of the manifest. Both engines build their raw tables from it. Runtime layer.
 - `provenance`: reserved provenance columns, the reserved-prefix check and `read_delimited_file`. Imported by the adapter and the SQL emitter as well as the runtime.
 - `incremental`: atomic append and merge loads into an existing target (`LoadPlan`, `load_batch`). Runtime layer.
 - `backbone`: verifies the manifest digests and runs the committed SQL and quality suites through a `SqlEngine`. Runtime layer.
@@ -147,6 +150,6 @@ The workbook stores the whole document in a hidden `Original` sheet, checksummed
 
 ## Entry Points & Execution Surface
 
-`umf_transform.backbone.run_committed_artifacts(artifact_dir, raw_inputs)` consumes only `manifest.json`, committed `sql/*.sql` scripts, and committed `quality/*.json` suites after verifying SHA-256 digests, and executes them through the `SqlEngine` protocol, refusing a non-source node without a `table_name` or a listed suite: `DuckDbEngine` by default or `conformance.SparkSqlEngine(session, use_temp_views=True)` for a Spark / Spark Connect session. Without `use_temp_views=True`, `SparkSqlEngine` writes tables and needs a catalog that supports table replacement, such as Delta on Databricks. `run_conformance_suite` replays the same artifacts on two or more named engines and compares canonicalized rows.
+`umf_transform.backbone.run_committed_artifacts(artifact_dir, raw_inputs)` consumes only `manifest.json`, committed `sql/*.sql` scripts, and committed `quality/*.json` suites after verifying SHA-256 digests, and executes them through the `SqlEngine` protocol, refusing a non-source node without a `table_name` or a listed suite and an ingested node without `raw_types`: `DuckDbEngine` by default or `conformance.SparkSqlEngine(session, use_temp_views=True)` for a Spark / Spark Connect session. Without `use_temp_views=True`, `SparkSqlEngine` writes tables and needs a catalog that supports table replacement, such as Delta on Databricks. `run_conformance_suite` replays the same artifacts on two or more named engines and compares canonicalized rows.
 
 The full list of commands and entry functions, their inputs, outputs, and required engines lives in the [What it does](../../../packages/umf-transform/README.md#what-it-does) table; its [Limits](../../../packages/umf-transform/README.md#limits) list states where support stops, including what the Excel review cannot edit and the uninterpreted cast options.

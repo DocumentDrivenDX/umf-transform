@@ -29,6 +29,16 @@ The table lists entry points, not every exported helper; see `umf_transform.__al
 | `provenance.read_delimited_file` | Delimited file with a header row; optional `load_dt` and `delimiter` | Rows of text values, each stamped with the `meta_*` columns | None |
 | `parse_ingestion_source` / `emit_source_read_plan` | Source spec dict or typed source spec | Validated source spec + deterministic read plan; literal secrets rejected | None |
 
+### Input rows and their types
+
+`run_committed_artifacts` takes the type of a raw column from the document, never from the values of a batch.
+
+- **Text source** (every `source.kind` except `parquet`, `delta` and `table`; `delimited` is the default): every raw column is text, whether the rows come from a file or hold Python values. Each value is written as its own text: a Decimal or int with exactly its digits, a bool as `true` or `false`, a float as Python prints it, a date or timestamp as `2026-01-01` or `2026-01-01 10:00:00`. The committed SQL casts that text, and an expression that needs a number casts it itself. A string key therefore keeps Decimal `5` and `5.0` apart; to make them one key, declare the key as decimal with precision and scale.
+- **Typed source** (`parquet`, `delta`, `table`): a raw column has the declared type of the model column that reads it, or is text when that column has a `castFormat` or `fallbackFormats`. A value that type cannot hold fails the run with an error that names the column; digits beyond the declared scale, a fraction in an integer column and a time of day in a date column are such values. Two model columns that read one raw column must declare the same type; otherwise compute one of them with an expression.
+- A raw column of a typed source that no model column declares, such as one that only an expression reads, takes the type of its values. A Decimal there is refused: declare the column as decimal with precision and scale.
+
+Timestamps with a time zone are converted to UTC. The provenance columns below always have the types listed there.
+
 ### Append and merge loads
 
 The mode `merge` may also be spelled `incremental`. The first load creates the table; later loads never delete a key or an appended row. To keep the target between runs, pass `engine=DuckDbEngine(path)`.

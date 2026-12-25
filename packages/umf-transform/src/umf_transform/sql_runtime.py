@@ -10,12 +10,12 @@ This module intentionally never imports ``umf_transform.adapter``,
 
 from __future__ import annotations
 
-import datetime
-import decimal
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from typing import Any, Protocol, runtime_checkable
+
+from umf_transform.raw_rows import typed_rows
 
 _DATE_FORMAT_TOKENS: dict[str, str] = {
     "yyyy": "%Y",
@@ -342,8 +342,12 @@ class SqlEngine(Protocol):
         self,
         table_name: str,
         rows: Sequence[Mapping[str, Any]],
+        types: Mapping[str, str] | None = None,
     ) -> None:
-        """Register tabular *rows* as a queryable relation named *table_name*."""
+        """Register tabular *rows* as a queryable relation named *table_name*.
+
+        *types* maps raw column names to SQL types; ``None`` registers every column as text.
+        """
         ...
 
     def execute_model(self, node_id: str, sql: str) -> None:
@@ -388,40 +392,6 @@ def _quote_ident(identifier: str) -> str:
     return f'"{escaped}"'
 
 
-def _infer_duckdb_type(values: Sequence[Any]) -> str:
-    """Infer a DuckDB column type from observed non-null Python values."""
-    non_null = [v for v in values if v is not None]
-    if not non_null:
-        return "VARCHAR"
-
-    rules: tuple[tuple[Any, str], ...] = (
-        (lambda v: isinstance(v, bool), "BOOLEAN"),
-        (lambda v: isinstance(v, int) and not isinstance(v, bool), "BIGINT"),
-        (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool), "DOUBLE"),
-        (lambda v: isinstance(v, decimal.Decimal), "DOUBLE"),
-        (lambda v: isinstance(v, datetime.datetime), "TIMESTAMP"),
-        (
-            lambda v: isinstance(v, datetime.date) and not isinstance(v, datetime.datetime),
-            "DATE",
-        ),
-    )
-    for pred, sql_type in rules:
-        if all(pred(v) for v in non_null):
-            return sql_type
-    return "VARCHAR"
-
-
-def _coerce_cell(value: Any, col_type: str) -> Any:
-    """Coerce a Python value to match the inferred DuckDB column type."""
-    if value is None:
-        return None
-    if col_type == "VARCHAR" and not isinstance(value, str):
-        return str(value)
-    if col_type == "DOUBLE" and isinstance(value, decimal.Decimal):
-        return float(value)
-    return value
-
-
 class DuckDbEngine:
     """In-process DuckDB implementation of :class:`SqlEngine`.
 
@@ -438,31 +408,16 @@ class DuckDbEngine:
         self,
         table_name: str,
         rows: Sequence[Mapping[str, Any]],
+        types: Mapping[str, str] | None = None,
     ) -> None:
         """Create/replace *table_name* in DuckDB and populate it from *rows*."""
-        if not rows:
-            msg = f"cannot register empty row sequence for table {table_name!r}"
-            raise ValueError(msg)
-
-        columns: list[str] = []
-        seen: set[str] = set()
-        for row in rows:
-            for key in row:
-                col_name = str(key)
-                if col_name not in seen:
-                    seen.add(col_name)
-                    columns.append(col_name)
-
-        col_types = {col: _infer_duckdb_type([row.get(col) for row in rows]) for col in columns}
-        col_defs = ", ".join(f"{_quote_ident(col)} {col_types[col]}" for col in columns)
+        columns, tuples = typed_rows(table_name, rows, types)
+        col_defs = ", ".join(f"{_quote_ident(col)} {kind}" for col, kind in columns.items())
         quoted_table = _quote_ident(table_name)
         self._conn.execute(f"CREATE OR REPLACE TABLE {quoted_table} ({col_defs})")
 
         col_list = ", ".join(_quote_ident(col) for col in columns)
         placeholders = ", ".join("?" for _ in columns)
-        tuples = [
-            tuple(_coerce_cell(row.get(col), col_types[col]) for col in columns) for row in rows
-        ]
         self._conn.executemany(
             f"INSERT INTO {quoted_table} ({col_list}) VALUES ({placeholders})",
             tuples,
