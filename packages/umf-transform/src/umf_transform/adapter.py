@@ -283,8 +283,10 @@ def _parse_columns(
             p for p in (_extract_cast_pattern(item) for item in raw_fallbacks) if p is not None
         )
         expr = ov.get("expression") or col_ext.get("expression") or deriv.get("expression")
-        uncompiled = bool(deriv.get("candidates") or deriv.get("joinVia")) or not (
-            expr is None or isinstance(expr, str)
+        uncompiled = (
+            "candidates" in deriv
+            or "joinVia" in deriv
+            or not (expr is None or isinstance(expr, str))
         )
         cast_fmt = _extract_cast_pattern(ov.get("castFormat") or col_ext.get("castFormat"))
         parsed.append(
@@ -503,9 +505,25 @@ def _reject_shared_names(specs: Sequence[TableTransformSpec]) -> None:
                 raise ValueError(msg)
 
 
+def _reject_sources_named_as_models(specs: Sequence[TableTransformSpec]) -> None:
+    models = {spec.node_id.casefold(): spec for spec in specs if spec.role != NodeRole.SOURCE}
+    for spec in specs:
+        if spec.source is None:
+            continue
+        model = models.get(spec.source.relation.casefold())
+        if model is not None:
+            msg = (
+                f"document {spec.document_id!r}: source relation {spec.source.relation!r} is the "
+                f"nodeId of document {model.document_id!r} (compared without case); "
+                "a source must be a raw relation"
+            )
+            raise ValueError(msg)
+
+
 def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
     """Build and cycle-check a :class:`LogicalPlan` from parsed table specs."""
     _reject_shared_names(specs)
+    _reject_sources_named_as_models(specs)
     plan = LogicalPlan()
     by_node = {spec.node_id: spec for spec in specs}
     by_table = {spec.table_name: spec for spec in specs}

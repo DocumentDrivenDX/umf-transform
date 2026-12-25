@@ -6,14 +6,14 @@
 
 - A document is refused when its `nodeId` or `tableName` is `.`, `..` or contains a path separator, and compile writes nothing when an output path would leave the output directory.
 - Decimal `precision` and `scale` facets must be integers with precision 1 to 38 and scale 0 to precision; anything else is refused.
-- Two documents that share a node id or a table name, ignoring case, are refused.
+- Two documents that share a node id or a table name, ignoring case, are refused. So are table names whose quality files collide, such as `orders` and `orders.gx`, and a source relation that is the node id of a model.
 - Each non-source node in `manifest.json` has a new `table_name` key, and a run refuses a node without it or without its `quality/<table_name>.json` suite. Recompile artifacts made by an earlier version.
 - `migrate-tablespec` keeps a column's `source_column` when it is the column's only transform setting.
 - The raw-stage column check of an ingested model looks for a column's `sourceColumn`, and is left out for a column computed by an expression.
 - Gold output is always checked against its whole suite. Uniqueness, not-null, allowed-value and range checks now also run when the document declares a `curated` expectation, so a run that passed before can fail.
 - A gold column whose derivation has only `candidates`, `joinVia` or an object-valued `expression` is refused instead of selecting a same-named column.
 - A column named `string` keeps its name on DuckDB.
-- `Decimal` input rows load into DuckDB as an exact `DECIMAL`, or as text when they need more than 38 digits, instead of `DOUBLE`.
+- `Decimal` input rows load into DuckDB as an exact `DECIMAL`, or as text when they need more than 38 digits, instead of `DOUBLE`. The precision and scale follow the values of each batch, so in a merge or append model give an expression over `Decimal` input a fixed type, for example `CAST(net * 2 AS DECIMAL(18, 2))`; without it a later batch can be refused for a changed column type.
 - `mostly` now applies in the default quality executor as it does on Spark; before, a declared `mostly` was ignored there and any unexpected value failed the check.
 - Allowed values and ranges of decimal, date and timestamp columns are compared in the column's type. A timestamp without a zone is read as UTC.
 - An unquoted date or date-time in a YAML document stays text, as in the YAML 1.2 core schema.

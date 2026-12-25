@@ -76,20 +76,29 @@ def _eval_not_null(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expec
     )
 
 
+def _in_utc(value: Any) -> Any:
+    """Return a datetime in UTC, reading one without a zone as UTC; others unchanged."""
+    if not isinstance(value, datetime):
+        return value
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    try:
+        return value.astimezone(UTC)
+    except OverflowError:
+        return value
+
+
 def _as_row_type(expected: Any, value: Any) -> Any:
     """Convert a JSON-loaded *expected* value to the type of the row *value*."""
     if isinstance(value, Decimal) and isinstance(expected, float):
         return Decimal(str(expected))
     if not isinstance(value, date) or not isinstance(expected, str):
-        return expected
+        return _in_utc(expected)
     try:
         if not isinstance(value, datetime):
             return date.fromisoformat(expected)
-        moment = datetime.fromisoformat(expected)
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=UTC)
-        return moment if value.tzinfo else moment.astimezone(UTC).replace(tzinfo=None)
-    except (ValueError, OverflowError):
+        return _in_utc(datetime.fromisoformat(expected))
+    except ValueError:
         return expected
 
 
@@ -97,11 +106,11 @@ def _eval_in_set(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expecta
     col = str(exp.kwargs["column"])
     mostly = float(exp.kwargs.get("mostly", 1.0))
     value_set = exp.kwargs.get("value_set") or []
-    non_null = [row.get(col) for row in rows if row.get(col) is not None]
-    allowed: dict[tuple[type, bool], set[Any]] = {}
+    non_null = [_in_utc(row.get(col)) for row in rows if row.get(col) is not None]
+    allowed: dict[type, set[Any]] = {}
     unexpected = 0
     for val in non_null:
-        kind = (type(val), getattr(val, "tzinfo", None) is None)
+        kind = type(val)
         if kind not in allowed:
             allowed[kind] = {_as_row_type(item, val) for item in value_set}
         unexpected += val not in allowed[kind]
@@ -140,7 +149,7 @@ def _eval_between(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expect
     max_val = exp.kwargs.get("max_value")
     strict_min = bool(exp.kwargs.get("strict_min", False))
     strict_max = bool(exp.kwargs.get("strict_max", False))
-    non_null = [row.get(col) for row in rows if row.get(col) is not None]
+    non_null = [_in_utc(row.get(col)) for row in rows if row.get(col) is not None]
     unexpected = 0
     for val in non_null:
         try:

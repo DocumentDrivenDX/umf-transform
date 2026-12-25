@@ -88,6 +88,7 @@ def compile_documents(
 
     pending_files: dict[str, str] = {}
     suites_by_node: dict[str, ExpectationSuite] = {}
+    quality_owners: dict[str, TableTransformSpec] = {}
 
     for nid in ordered_ids:
         spec = specs_by_node.get(nid)
@@ -102,12 +103,18 @@ def compile_documents(
         if spec.role == NodeRole.INGESTED:
             suite = _check_source_columns(suite, spec)
         suites_by_node[spec.node_id] = suite
-        pending_files[f"quality/{spec.table_name}.json"] = (
-            json.dumps(suite.to_dict(), indent=2, sort_keys=True) + "\n"
-        )
-        pending_files[f"quality/{spec.table_name}.gx.json"] = (
-            json.dumps(export_gx_suite(suite), indent=2, sort_keys=True) + "\n"
-        )
+        for relpath, payload in (
+            (f"quality/{spec.table_name}.json", suite.to_dict()),
+            (f"quality/{spec.table_name}.gx.json", export_gx_suite(suite)),
+        ):
+            owner = quality_owners.setdefault(relpath.casefold(), spec)
+            if owner is not spec:
+                msg = (
+                    f"documents {owner.document_id!r} and {spec.document_id!r} both write {relpath!r} "
+                    "(compared without case); change one tableName"
+                )
+                raise ValueError(msg)
+            pending_files[relpath] = json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
     dbt_project = emit_dbt_project(specs, plan, project_name=project_name)
     for relpath, text in dbt_project.files.items():

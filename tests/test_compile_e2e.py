@@ -529,6 +529,8 @@ def test_valid_decimal_facets_render() -> None:
         ("tableName", "orders", "orders"),
         ("tableName", "orders", "Orders"),
         ("nodeId", "orders_model", "orders_model"),
+        ("tableName", "orders", "Orders.gx"),
+        ("tableName", "orders.gx", "orders"),
     ],
 )
 def test_shared_model_names_are_refused(
@@ -538,22 +540,42 @@ def test_shared_model_names_are_refused(
     for doc, name in zip(docs, (first, second), strict=True):
         ext = doc["modules"][0]["extensions"]["umf.transform"]
         (ext if setting == "nodeId" else ext["output"])[setting] = name
-    with pytest.raises(ValueError, match=rf"commerce\.orders.*commerce\.customers.*{setting}"):
+    with pytest.raises(ValueError, match=setting) as refused:
         compile_documents(docs, tmp_path / "out", project_name="commerce_pipe")
+    assert all(name in str(refused.value) for name in ("commerce.orders", "commerce.customers"))
 
 
-def test_gold_candidates_without_an_expression_are_refused(tmp_path: Path) -> None:
+def test_source_relation_named_as_a_model_is_refused(tmp_path: Path) -> None:
+    docs: list[Any] = [_orders_doc(), _customers_doc()]
+    docs[1]["modules"][0]["extensions"]["umf.transform"]["nodeId"] = "Raw_Orders"
+    for ordered in (docs, docs[::-1]):
+        with pytest.raises(ValueError, match=r"commerce\.orders.*raw_orders.*commerce\.customers"):
+            compile_documents(ordered, tmp_path / "out", project_name="commerce_pipe")
+
+
+@pytest.mark.parametrize(
+    "derivation",
+    [
+        {"candidates": [{"sourceRef": {"module": "orders", "element": "order_id"}}]},
+        {"candidates": []},
+        {"joinVia": "customer_id"},
+        {"expression": {"op": "count"}},
+    ],
+)
+def test_uncompiled_gold_derivation_without_an_expression_is_refused(
+    tmp_path: Path, derivation: dict[str, Any]
+) -> None:
     doc: Any = _customer_order_summary_doc()
     column = next(e for e in doc["modules"][0]["elements"] if e["id"] == "order_count")
-    derivation: dict[str, Any] = {
-        "candidates": [{"sourceRef": {"module": "orders", "element": "order_id"}}]
-    }
     column["extensions"] = {"umf.transform": {"derivation": derivation}}
     docs = [doc, _orders_doc(), _customers_doc()]
     with pytest.raises(ValueError, match="'customer_order_summary', column 'order_count'"):
         compile_documents(docs, tmp_path, project_name="commerce_pipe")
 
-    derivation["expression"] = "COUNT(o.order_id)"
+    column["extensions"]["umf.transform"]["derivation"] = {
+        **derivation,
+        "expression": "COUNT(o.order_id)",
+    }
     compile_documents(docs, tmp_path, project_name="commerce_pipe")
     gold_sql = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
     assert "COUNT(o.order_id) AS order_count" in gold_sql

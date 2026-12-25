@@ -83,7 +83,7 @@ flowchart LR
 3. Emits a complete `dbt/` project (`dbt_project.yml`, `models/sources.yml`, `models/schema.yml`, `models/<node_id>.sql`).
 4. Synthesizes `quality/<table_name>.json` expectation suites and matching `quality/<table_name>.gx.json` Great Expectations exports via `umf_quality.baseline` and `umf_quality.gx_suite`.
 5. Emits a Databricks LDP project (`ldp/pipeline.json` plus `ldp/sql/<node_id>.sql` with inline dataset constraints).
-6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact. Each non-source node records its `table_name`, which names its `quality/<table_name>.json` suite; node ids and table names must each be unique, ignoring case.
+6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact. Each non-source node records its `table_name`, which names its `quality/<table_name>.json` suite; node ids and table names must each be unique, ignoring case, no two models may write the same quality file, and a source relation must not be the node id of a model.
 
 ## Excel Review
 

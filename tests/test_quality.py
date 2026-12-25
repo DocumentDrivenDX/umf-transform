@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -235,10 +236,28 @@ def test_mostly_tolerates_a_share_of_unexpected_values(
     assert not passes(1)
 
 
-def test_timestamps_compare_in_utc_whichever_side_has_a_zone() -> None:
-    aware = datetime(2026, 1, 15, 8, tzinfo=UTC)
-    rows = [{"v": aware}, {"v": aware.replace(tzinfo=None)}]
-    for text in ("2026-01-15T08:00:00", "2026-01-15T10:00:00+02:00"):
+_AWARE = datetime(2026, 1, 15, 8, tzinfo=UTC)
+_REPEATED = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/New_York"))
+
+
+@pytest.mark.parametrize(
+    ("moments", "texts"),
+    [
+        (
+            [_AWARE, _AWARE.replace(tzinfo=None)],
+            ["2026-01-15T08:00:00", "2026-01-15T10:00:00+02:00"],
+        ),
+        ([_REPEATED], ["2026-11-01T05:30:00Z"]),
+        ([_REPEATED.replace(fold=1)], ["2026-11-01T06:30:00Z"]),
+        (
+            [datetime.fromisoformat("9999-12-31T23:59:59-05:00")],
+            ["9999-12-31T23:59:59-05:00"],
+        ),
+    ],
+)
+def test_timestamps_compare_as_instants(moments: list[datetime], texts: list[str]) -> None:
+    rows = [{"v": moment} for moment in moments]
+    for text in texts:
         checks = [
             Expectation(
                 "expect_column_values_to_be_in_set", kwargs={"column": "v", "value_set": [text]}
