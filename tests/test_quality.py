@@ -208,6 +208,34 @@ def test_profile_rows() -> None:
     assert profile.columns["sku"].distinct_count == 2
 
 
+@pytest.mark.parametrize(
+    ("check", "kwargs", "good", "bad"),
+    [
+        ("not_be_null", {}, range(20), None),
+        ("be_in_set", {"value_set": ["a"]}, ["a"] * 20, "z"),
+        ("be_between", {"max_value": 5}, [1] * 20, 9),
+        ("match_regex", {"regex": "^a$"}, ["a"] * 20, "z"),
+        ("be_unique", {}, range(20), 19),
+    ],
+)
+def test_mostly_tolerates_a_share_of_unexpected_values(
+    check: str, kwargs: dict[str, Any], good: Any, bad: Any
+) -> None:
+    def passes(bad_count: int, **extra: Any) -> bool:
+        values = [bad] * bad_count + list(good)[bad_count:]
+        exp = Expectation(
+            f"expect_column_values_to_{check}", kwargs={"column": "v", **kwargs, **extra}
+        )
+        suite = ExpectationSuite("s", "d", "r", expectations=[exp])
+        result = TabularQualityExecutor().evaluate(suite, [{"v": v} for v in values])
+        assert result.results[0].unexpected_count == bad_count
+        return result.passed
+
+    assert passes(1, mostly=0.9)
+    assert not passes(3, mostly=0.9)
+    assert not passes(1)
+
+
 _DAY = datetime.date(2026, 1, 15)
 _NAIVE = datetime.datetime(2026, 1, 15, 9)
 _AWARE = datetime.datetime(2026, 1, 15, 11, tzinfo=datetime.timezone(datetime.timedelta(hours=2)))

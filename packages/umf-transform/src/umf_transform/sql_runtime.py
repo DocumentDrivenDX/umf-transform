@@ -10,12 +10,12 @@ This module intentionally never imports ``umf_transform.adapter``,
 
 from __future__ import annotations
 
-import datetime
-import decimal
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from typing import Any, Protocol, runtime_checkable
+
+from umf_transform.raw_rows import typed_rows
 
 _DATE_FORMAT_TOKENS: dict[str, str] = {
     "yyyy": "%Y",
@@ -65,7 +65,6 @@ _ZONE_LETTERS_MESSAGE = (
     "supported zone pattern letters: X, XX, XXX, XXXX, x, xx, xxx, xxxx, Z, ZZ, ZZZ"
 )
 _RAISE_ERROR_RE = re.compile(r"\braise_error\s*\(", re.IGNORECASE)
-_STRING_TYPE_RE = re.compile(r"\bSTRING\b", re.IGNORECASE)
 _TEMPORAL_FN_RE = re.compile(r"\b(TRY_TO_DATE|TRY_TO_TIMESTAMP)\s*\(", re.IGNORECASE)
 
 
@@ -255,14 +254,26 @@ def _split_call_args(sql: str, open_paren_idx: int) -> tuple[list[str], int]:
 
 
 def _adapt_temporal_call(fn_name: str, args: list[str]) -> str:
-    """Translate ``TRY_TO_DATE`` / ``TRY_TO_TIMESTAMP`` into DuckDB SQL."""
+    """Translate ``TRY_TO_DATE`` / ``TRY_TO_TIMESTAMP`` into DuckDB SQL.
+
+    Like Spark, a value that is already a date or timestamp is kept whatever the
+    pattern. It is cast through text because DuckDB binds that branch for every type.
+    """
     is_date = fn_name.upper() == "TRY_TO_DATE"
+    target_type = "DATE" if is_date else "TIMESTAMP"
     expr = adapt_sql_for_duckdb(args[0]) if args else ""
     if len(args) == 1:
-        target_type = "DATE" if is_date else "TIMESTAMP"
         return f"TRY_CAST({expr} AS {target_type})"
 
-    raw_fmt = args[1].strip()
+    return (
+        f"CASE WHEN typeof({expr}) IN ('DATE', 'TIMESTAMP') "
+        f"THEN TRY_CAST(CAST({expr} AS VARCHAR) AS {target_type}) "
+        f"ELSE {_parse_temporal_sql(expr, args[1].strip(), is_date=is_date)} END"
+    )
+
+
+def _parse_temporal_sql(expr: str, raw_fmt: str, *, is_date: bool) -> str:
+    """DuckDB SQL that parses the text of *expr* with the Spark pattern literal *raw_fmt*."""
     if len(raw_fmt) >= 2 and raw_fmt[0] == "'" and raw_fmt[-1] == "'":
         inner = raw_fmt[1:-1].replace("''", "'")
         converted, has_zone = _spark_format_to_strptime(inner)
@@ -286,10 +297,9 @@ def _adapt_temporal_call(fn_name: str, args: list[str]) -> str:
     return f"CAST({parsed} AS DATE)" if is_date else parsed
 
 
-def _replace_string_keyword(chunk: str) -> str:
-    """Replace SQL ``STRING`` type keyword with ``VARCHAR`` in an unquoted/uncommented span."""
-    chunk = _RAISE_ERROR_RE.sub("error(", chunk)
-    return _STRING_TYPE_RE.sub("VARCHAR", chunk)
+def _map_raise_error(chunk: str) -> str:
+    """Replace Spark ``raise_error`` with DuckDB ``error`` in an unquoted/uncommented span."""
+    return _RAISE_ERROR_RE.sub("error(", chunk)
 
 
 def adapt_sql_for_duckdb(sql: str) -> str:
@@ -303,7 +313,7 @@ def adapt_sql_for_duckdb(sql: str) -> str:
         ch = sql[idx]
         if ch in {"'", '"', "`"} or (idx + 1 < length and sql[idx : idx + 2] in {"--", "/*"}):
             if idx > plain_start:
-                out.append(_replace_string_keyword(sql[plain_start:idx]))
+                out.append(_map_raise_error(sql[plain_start:idx]))
             end_idx = (
                 _scan_quoted(sql, idx, ch)
                 if ch in {"'", '"', "`"}
@@ -321,7 +331,7 @@ def adapt_sql_for_duckdb(sql: str) -> str:
         match = _TEMPORAL_FN_RE.match(sql, idx)
         if match is not None and (idx == 0 or not (sql[idx - 1].isalnum() or sql[idx - 1] == "_")):
             if idx > plain_start:
-                out.append(_replace_string_keyword(sql[plain_start:idx]))
+                out.append(_map_raise_error(sql[plain_start:idx]))
             open_paren_idx = match.end() - 1
             args, after_call = _split_call_args(sql, open_paren_idx)
             out.append(_adapt_temporal_call(match.group(1), args))
@@ -332,7 +342,7 @@ def adapt_sql_for_duckdb(sql: str) -> str:
         idx += 1
 
     if plain_start < length:
-        out.append(_replace_string_keyword(sql[plain_start:]))
+        out.append(_map_raise_error(sql[plain_start:]))
     return "".join(out)
 
 
@@ -344,8 +354,12 @@ class SqlEngine(Protocol):
         self,
         table_name: str,
         rows: Sequence[Mapping[str, Any]],
+        types: Mapping[str, str] | None = None,
     ) -> None:
-        """Register tabular *rows* as a queryable relation named *table_name*."""
+        """Register tabular *rows* as a queryable relation named *table_name*.
+
+        *types* maps raw column names to SQL types; ``None`` registers every column as text.
+        """
         ...
 
     def execute_model(self, node_id: str, sql: str) -> None:
@@ -390,40 +404,6 @@ def _quote_ident(identifier: str) -> str:
     return f'"{escaped}"'
 
 
-def _infer_duckdb_type(values: Sequence[Any]) -> str:
-    """Infer a DuckDB column type from observed non-null Python values."""
-    non_null = [v for v in values if v is not None]
-    if not non_null:
-        return "VARCHAR"
-
-    rules: tuple[tuple[Any, str], ...] = (
-        (lambda v: isinstance(v, bool), "BOOLEAN"),
-        (lambda v: isinstance(v, int) and not isinstance(v, bool), "BIGINT"),
-        (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool), "DOUBLE"),
-        (lambda v: isinstance(v, decimal.Decimal), "DOUBLE"),
-        (lambda v: isinstance(v, datetime.datetime), "TIMESTAMP"),
-        (
-            lambda v: isinstance(v, datetime.date) and not isinstance(v, datetime.datetime),
-            "DATE",
-        ),
-    )
-    for pred, sql_type in rules:
-        if all(pred(v) for v in non_null):
-            return sql_type
-    return "VARCHAR"
-
-
-def _coerce_cell(value: Any, col_type: str) -> Any:
-    """Coerce a Python value to match the inferred DuckDB column type."""
-    if value is None:
-        return None
-    if col_type == "VARCHAR" and not isinstance(value, str):
-        return str(value)
-    if col_type == "DOUBLE" and isinstance(value, decimal.Decimal):
-        return float(value)
-    return value
-
-
 class DuckDbEngine:
     """In-process DuckDB implementation of :class:`SqlEngine`.
 
@@ -440,31 +420,16 @@ class DuckDbEngine:
         self,
         table_name: str,
         rows: Sequence[Mapping[str, Any]],
+        types: Mapping[str, str] | None = None,
     ) -> None:
         """Create/replace *table_name* in DuckDB and populate it from *rows*."""
-        if not rows:
-            msg = f"cannot register empty row sequence for table {table_name!r}"
-            raise ValueError(msg)
-
-        columns: list[str] = []
-        seen: set[str] = set()
-        for row in rows:
-            for key in row:
-                col_name = str(key)
-                if col_name not in seen:
-                    seen.add(col_name)
-                    columns.append(col_name)
-
-        col_types = {col: _infer_duckdb_type([row.get(col) for row in rows]) for col in columns}
-        col_defs = ", ".join(f"{_quote_ident(col)} {col_types[col]}" for col in columns)
+        columns, tuples = typed_rows(table_name, rows, types)
+        col_defs = ", ".join(f"{_quote_ident(col)} {kind}" for col, kind in columns.items())
         quoted_table = _quote_ident(table_name)
         self._conn.execute(f"CREATE OR REPLACE TABLE {quoted_table} ({col_defs})")
 
         col_list = ", ".join(_quote_ident(col) for col in columns)
         placeholders = ", ".join("?" for _ in columns)
-        tuples = [
-            tuple(_coerce_cell(row.get(col), col_types[col]) for col in columns) for row in rows
-        ]
         self._conn.executemany(
             f"INSERT INTO {quoted_table} ({col_list}) VALUES ({placeholders})",
             tuples,

@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from umf_quality import load_umf_document
@@ -36,10 +38,46 @@ def test_null_and_strings_unchanged() -> None:
     assert safe_load_yaml12("a: ~\nb: null\nc: hello\n") == {"a": None, "b": None, "c": "hello"}
 
 
+@pytest.mark.parametrize("text", ["2026-01-15", "2026-01-15T08:30:00Z", "2026-01-15 08:30:00"])
+def test_dates_stay_strings(text: str) -> None:
+    assert safe_load_yaml12(f"v: {text}\n") == {"v": text}
+
+
+def test_document_with_an_unquoted_date_exports_to_excel(tmp_path: Path) -> None:
+    pytest.importorskip("openpyxl")
+    from umf_transform.excel import export_umf_to_workbook, import_workbook_to_umf
+
+    source = tmp_path / "orders.yaml"
+    source.write_text(
+        """\
+umf: 0.10.0
+id: commerce.orders
+modules:
+  - id: orders
+    namespace: commerce.orders
+    elements:
+      - id: ordered_on
+        name: ordered_on
+        kind: field
+        scalarType: date
+        nullability: required
+        facets: {range: {min: {date: 2026-01-15}, minInclusive: true}}
+        extensions: {}
+""",
+        encoding="utf-8",
+    )
+    workbook = tmp_path / "orders.xlsx"
+    export_umf_to_workbook(source, workbook)
+    (element,) = import_workbook_to_umf(workbook)["modules"][0]["elements"]
+    assert element["facets"]["range"]["min"] == {"date": "2026-01-15"}
+
+
 def test_base_safe_loader_is_not_mutated() -> None:
+    import datetime
+
     import yaml
 
-    assert yaml.safe_load("on: 1\n") == {True: 1}
+    assert yaml.safe_load("on: 2026-01-15\n") == {True: datetime.date(2026, 1, 15)}
 
 
 def test_load_umf_document_uses_yaml12() -> None:

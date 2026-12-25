@@ -29,6 +29,16 @@ The table lists entry points, not every exported helper; see `umf_transform.__al
 | `provenance.read_delimited_file` | Delimited file with a header row; optional `load_dt` and `delimiter` | Rows of text values, each stamped with the `meta_*` columns | None |
 | `parse_ingestion_source` / `emit_source_read_plan` | Source spec dict or typed source spec | Validated source spec + deterministic read plan; literal secrets rejected | None |
 
+### Input rows and their types
+
+`run_committed_artifacts` takes the type of a raw column from the document, never from the values of a batch.
+
+- **Text source** (every `source.kind` except `parquet`, `delta` and `table`; `delimited` is the default): every raw column is text, whether the rows come from a file or hold Python values. Each value is written as its own text: a Decimal or int with exactly its digits, a bool as `true` or `false`, a float as Python prints it, a date or timestamp as `2026-01-01` or `2026-01-01 10:00:00`. The committed SQL casts that text, and an expression that needs a number casts it itself. A string key therefore keeps Decimal `5` and `5.0` apart; to make them one key, declare the key as decimal with precision and scale.
+- **Typed source** (`parquet`, `delta`, `table`): a raw column has the declared type of the model column that reads it, also when that column has a `castFormat` or `fallbackFormats`: those patterns read text, and a date or timestamp is kept as it is. A value that type cannot hold fails the run with an error that names the column; digits beyond the declared scale, a fraction in an integer column, a time of day in a date column and fractions of a microsecond are such values. Text is accepted where it spells such a value: ISO 8601 for a date or timestamp (read text in another pattern with an expression such as `TRY_TO_TIMESTAMP(sold, 'MM/dd/yyyy')`), and `true`, `t`, `yes`, `y`, `1` or their opposites for a boolean. Two model columns that read one raw column must declare the same type; otherwise compute one of them with an expression.
+- A raw column of a typed source that no model column declares, such as one that only an expression reads, takes the type of its values. A Decimal there is refused: declare the column as decimal with precision and scale.
+
+Timestamps with a time zone are converted to UTC. The provenance columns below always have the types listed there.
+
 ### Append and merge loads
 
 The mode `merge` may also be spelled `incremental`. The first load creates the table; later loads never delete a key or an appended row. To keep the target between runs, pass `engine=DuckDbEngine(path)`.
@@ -63,9 +73,11 @@ Rows from other inputs have NULL in any of these they do not supply.
 
 ## Limits
 
+- A gold column's derivation `candidates`, `joinVia` and object-valued `expression` are not compiled. A column that has one of them needs a string `expression`, a `sourceColumn` or a survivorship rule; otherwise compile refuses the document.
 - Merge and append loads into an existing target need an engine that implements `TransactionalEngine` (`transaction()` and `table_columns()`). Only `DuckDbEngine` does; any other engine, including `SparkSqlEngine`, is refused with `NotImplementedError` naming the supported engines. The emitted SQL, dbt and LDP files do not implement the append and merge rules.
 - A load into an existing target refuses a removed column or a changed column type and asks for the table to be migrated first; a new model column is added with NULL on old rows. Append and merge also refuse a load with any row lacking `meta_source_checksum`, the file hash that identifies the batch, and change nothing, so read files with `provenance.read_delimited_file`.
 - Formatted casts read only the date or timestamp pattern: `adapter._extract_cast_pattern` accepts a plain string or a cast object's `pattern` member, and the SQL emitters try each pattern with `TRY_TO_TIMESTAMP`. Other cast options such as `dialect`, `locale`, `timezone`, `version`, and `failurePolicy` stay uninterpreted metadata.
+- Compile refuses a document that asks for survivorship or merge settings it does not carry out, and the error names the table, the field and the value. For a whole record only the strategies `coalesce` and `first_non_null` are compiled, and only outside the ingested stage; `partitionBy`, `orderBy` and `priorityOrder` are not compiled with either. No column-level `derivation.survivorship` is compiled. An `ingestion.mode` is compiled only for an ingested table or one with a `source` mapping. The merge key is the primary key, so `ingestion.keyFields` must list the same fields, by field id or `{ module, element }` reference. `exclusionRules` and `postUpsertRules` are not compiled. A field that is not compiled is refused even when it is empty.
 - The Excel review keeps every member, but not every member has a cell. Members without one (unknown members, other modules and records, the module description, core relationship metadata, the `rowCountBetween` and `pattern` quality shorthands, facets other than range, length, precision and scale) are carried in the workbook unchanged and are edited in the source document. So is text a cell cannot hold exactly (over 32,767 characters, or with control characters, carriage returns or `_xHHHH_` sequences): its cell shows a `[kept in workbook: …]` notice that can be replaced or emptied, not edited in part.
 - Renaming rewrites only the record's members and key fields. Removing or renaming searches whole words, so a column with a common name, such as `total`, is often refused.
 - A workbook made by an earlier released version imports as before and holds only that version's subset. Earlier versions refuse a new workbook because it has no `Overview` sheet.

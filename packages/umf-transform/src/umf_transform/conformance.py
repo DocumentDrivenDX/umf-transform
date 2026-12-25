@@ -19,7 +19,7 @@ from typing import Any
 
 from umf_quality.spark_executor import is_connect_dataframe, select_spark_functions
 from umf_transform.backbone import run_committed_artifacts
-from umf_transform.provenance import PROVENANCE_COLUMNS
+from umf_transform.raw_rows import typed_rows
 from umf_transform.sql_runtime import SqlEngine, split_sql_statements
 
 _CREATE_TABLE_OR_VIEW_RE = re.compile(
@@ -231,19 +231,6 @@ def compare_engine_outputs(
     )
 
 
-def _normalize_input_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Expand row mappings so every row shares a deterministic ordered key set."""
-    columns: list[str] = []
-    seen: set[str] = set()
-    for row in rows:
-        for key in row:
-            col = str(key)
-            if col not in seen:
-                seen.add(col)
-                columns.append(col)
-    return [{col: row.get(col) for col in columns} for row in rows]
-
-
 def _row_to_dict(row: Any, columns: Sequence[str]) -> dict[str, Any]:
     """Convert a Spark ``Row`` or mapping into a plain dict without RDD access."""
     if isinstance(row, Mapping):
@@ -293,28 +280,12 @@ class SparkSqlEngine:
         self,
         table_name: str,
         rows: Sequence[Mapping[str, Any]],
+        types: Mapping[str, str] | None = None,
     ) -> None:
         """Materialize *rows* as a Spark DataFrame and register temp view *table_name*."""
-        if not rows:
-            msg = f"cannot register empty row sequence for table {table_name!r}"
-            raise ValueError(msg)
-        normalized = _normalize_input_rows(rows)
-        null_cols = [
-            (name, sql_type)
-            for name, sql_type in PROVENANCE_COLUMNS
-            if name in normalized[0] and all(row[name] is None for row in normalized)
-        ]
-        normalized = [
-            {k: v for k, v in row.items() if k not in dict(null_cols)} for row in normalized
-        ]
-        if importlib.util.find_spec("pyspark") is not None:
-            row_cls = importlib.import_module("pyspark.sql").Row
-            payload: list[Any] = [row_cls(**item) for item in normalized]
-        else:
-            payload = normalized
-        df = self._spark.createDataFrame(payload)
-        if null_cols:
-            df = df.selectExpr("*", *(f"CAST(NULL AS {t}) AS {n}" for n, t in null_cols))
+        columns, tuples = typed_rows(table_name, rows, types)
+        schema = ", ".join(f"`{name.replace('`', '``')}` {kind}" for name, kind in columns.items())
+        df = self._spark.createDataFrame(tuples, schema=schema)
         self._track_dataframe(df)
         df.createOrReplaceTempView(table_name)
 
