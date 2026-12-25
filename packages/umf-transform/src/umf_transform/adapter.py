@@ -473,6 +473,31 @@ def _resolve_dependency(
     raise ValueError(msg)
 
 
+def _name_module_dependencies(specs: Sequence[TableTransformSpec]) -> None:
+    """Replace dependencies that match only a module id with that module's table name."""
+    known = {name for spec in specs for name in (spec.node_id, spec.table_name)}
+    tables_by_module: dict[str, list[str]] = {}
+    for spec in specs:
+        tables_by_module.setdefault(spec.module_id, []).append(spec.table_name)
+
+    for spec in specs:
+        table_refs = {spec.base_table, *(join.table for join in spec.joins)}
+        names: list[str] = []
+        for dep in spec.dependencies:
+            tables = tables_by_module.get(dep, [])
+            if dep in known or dep in table_refs or not tables:
+                names.append(dep)
+                continue
+            if len(tables) > 1:
+                msg = (
+                    f"ambiguous module dependency {dep!r} referenced by {spec.node_id!r}; "
+                    f"candidate tables: {', '.join(sorted(tables))}"
+                )
+                raise ValueError(msg)
+            names.append(tables[0])
+        spec.dependencies = tuple(dict.fromkeys(names))
+
+
 def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
     """Build and cycle-check a :class:`LogicalPlan` from parsed table specs."""
     plan = LogicalPlan()
@@ -518,6 +543,7 @@ def parse_documents(
 ) -> tuple[list[TableTransformSpec], LogicalPlan]:
     """Parse canonical UMF 0.10.0 documents and return specs + validated plan."""
     specs = [parse_transform_document(doc) for doc in documents]
+    _name_module_dependencies(specs)
     plan = build_logical_plan(specs)
     return specs, plan
 
