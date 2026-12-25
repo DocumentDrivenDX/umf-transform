@@ -254,3 +254,69 @@ def test_emitters_check_empty_string_keys_and_unordered_batches(
     assert "(label IS NULL OR CAST(label AS STRING) = '') AS _key_bad" in text
     assert "1 AS _rk" in text
     assert "COUNT(*) OVER (PARTITION BY label) AS _ties" in text
+
+
+def _doc_at(order_by: Any, where: str) -> dict[str, Any]:
+    doc = _doc()
+    ext = doc["modules"][0]["extensions"]["umf.transform"]
+    if where == "source":
+        ext["source"]["orderBy"] = order_by
+    else:
+        ext["ingestion"]["orderBy"] = order_by
+    return doc
+
+
+CANONICAL_PLAIN = [{"column": "seen_at", "direction": "desc", "nulls": "last"}]
+CANONICAL_ASC_FIRST = [{"column": "seen_at", "direction": "asc", "nulls": "first"}]
+
+
+@pytest.mark.parametrize("where", ["source", "ingestion"])
+@pytest.mark.parametrize(
+    ("lenient", "canonical"),
+    [
+        ("seen_at", CANONICAL_PLAIN),
+        ({"column": "seen_at", "direction": "asc", "nulls": "first"}, CANONICAL_ASC_FIRST),
+        ("  seen_at  ", CANONICAL_PLAIN),
+        ([" seen_at "], CANONICAL_PLAIN),
+        ([{"column": "  seen_at\t", "direction": "asc", "nulls": "first"}], CANONICAL_ASC_FIRST),
+        ([{"column": "seen_at", "direction": "ASC", "nulls": "FIRST"}], CANONICAL_ASC_FIRST),
+        ([{"column": "seen_at", "direction": "Asc", "nulls": "First"}], CANONICAL_ASC_FIRST),
+        (
+            [{"column": "seen_at", "direction": "DESC", "nulls": "LAST"}],
+            CANONICAL_PLAIN,
+        ),
+    ],
+    ids=[
+        "bare-string",
+        "single-object",
+        "bare-string-trimmed",
+        "array-string-trimmed",
+        "object-column-trimmed",
+        "upper-case",
+        "capitalised",
+        "desc-last-upper-case",
+    ],
+)
+def test_lenient_order_by_forms_equal_the_canonical_form(
+    tmp_path: Path, where: str, lenient: Any, canonical: list[dict[str, str]]
+) -> None:
+    expected = _emitted(tmp_path / "canonical", _doc_at(canonical, where))
+    actual = _emitted(tmp_path / "lenient", _doc_at(lenient, where))
+    assert actual == expected
+    assert "ORDER BY seen_at" in actual["dbt"]
+
+
+@pytest.mark.parametrize("where", ["source", "ingestion"])
+@pytest.mark.parametrize(
+    ("lenient", "winner"),
+    [
+        ("seen_at", "new"),
+        ({"column": "seen_at", "direction": "asc"}, "old"),
+        ("  seen_at ", "new"),
+        ([{"column": "seen_at", "direction": "ASC", "nulls": "Last"}], "old"),
+    ],
+)
+def test_lenient_order_by_forms_pick_the_same_winner(
+    tmp_path: Path, where: str, lenient: Any, winner: str
+) -> None:
+    assert _run(tmp_path, _doc_at(lenient, where), ROWS) == {"1": winner}
