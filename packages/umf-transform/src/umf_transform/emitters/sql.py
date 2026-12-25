@@ -27,8 +27,17 @@ _TYPED_SOURCE_KINDS = {"parquet", "delta", "table"}
 def sql_type_for(col: ColumnTransform) -> str:
     """Map a :class:`ColumnTransform` scalar type and facets to target SQL type."""
     if col.scalar_type == "decimal":
-        precision = col.precision or 18
-        scale = col.scale if col.scale is not None else 2
+        precision = 18 if col.precision is None else col.precision
+        scale = 2 if col.scale is None else col.scale
+        if type(precision) is not int or type(scale) is not int:
+            msg = f"column {col.name!r}: decimal precision and scale must be integers"
+            raise ValueError(msg)
+        if not (1 <= precision <= 38 and 0 <= scale <= precision):
+            msg = (
+                f"column {col.name!r}: DECIMAL({precision}, {scale}) needs precision 1 to 38 "
+                "and scale 0 to precision"
+            )
+            raise ValueError(msg)
         return f"DECIMAL({precision}, {scale})"
     return _SQL_SCALAR_TYPE.get(col.scalar_type, "STRING")
 

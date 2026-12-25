@@ -16,7 +16,9 @@ from umf_quality import (
     Severity,
     TabularQualityExecutor,
 )
+from umf_transform.adapter import ColumnTransform
 from umf_transform.compile import compile_documents
+from umf_transform.emitters.sql import sql_type_for
 
 
 def _customers_doc() -> dict[str, object]:
@@ -502,3 +504,20 @@ def test_output_paths_must_resolve_inside_the_output_directory(tmp_path: Path) -
         compile_documents([_orders_doc()], out, project_name="commerce_pipe")
     assert list(elsewhere.iterdir()) == []
     assert [p.name for p in out.iterdir()] == ["sql"]
+
+
+@pytest.mark.parametrize(
+    ("precision", "scale"),
+    [("10", 2), (0, 0), (39, 2), (4, 5), (True, 0), (10, "2"), (10, -1), (1, None)],
+)
+def test_invalid_decimal_facets_are_refused(precision: Any, scale: Any) -> None:
+    col = ColumnTransform("total", "decimal", precision=precision, scale=scale)
+    with pytest.raises(ValueError, match="column 'total'"):
+        sql_type_for(col)
+
+
+def test_valid_decimal_facets_render() -> None:
+    assert sql_type_for(ColumnTransform("total", "decimal", precision=10, scale=2)) == (
+        "DECIMAL(10, 2)"
+    )
+    assert sql_type_for(ColumnTransform("total", "decimal")) == "DECIMAL(18, 2)"

@@ -5,6 +5,7 @@
 ### Compile, quality gates and exact values
 
 - A document is refused when its `nodeId` or `tableName` is `.`, `..` or contains a path separator, and compile writes nothing when an output path would leave the output directory.
+- Decimal `precision` and `scale` facets must be integers with precision 1 to 38 and scale 0 to precision; anything else is refused.
 
 ### Merge ingestion: ordering and key checks
 
