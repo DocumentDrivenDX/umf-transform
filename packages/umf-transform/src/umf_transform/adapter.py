@@ -156,6 +156,7 @@ class TableTransformSpec:
     survivorship: SurvivorshipSpec | None = None
     materialization: str = "table"
     document: dict[str, Any] = field(default_factory=dict)
+    not_compiled: tuple[str, ...] = ()
 
 
 def _transform_ext(node: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -389,6 +390,60 @@ def _parse_survivorship(ext: Mapping[str, Any]) -> SurvivorshipSpec | None:
     )
 
 
+def _key_field_name(ref: Any, module: Mapping[str, Any]) -> str:
+    if isinstance(ref, Mapping):
+        if ref.get("module") != module["id"]:
+            return str(ref)
+        ref = ref.get("element")
+    for elem in module.get("elements") or []:
+        if isinstance(elem, Mapping) and elem.get("id") == ref:
+            return str(elem.get("name") or ref)
+    return str(ref)
+
+
+def _ingestion_not_compiled(
+    ext: Mapping[str, Any], module: Mapping[str, Any], primary_key: Sequence[str]
+) -> list[str]:
+    raw = ext.get("ingestion")
+    ingestion = raw if isinstance(raw, Mapping) else {}
+    found: list[str] = []
+    key_fields = ingestion.get("keyFields")
+    if key_fields is not None:
+        refs = key_fields if isinstance(key_fields, list | tuple) else [key_fields]
+        if sorted(_key_field_name(ref, module) for ref in refs) != sorted(primary_key):
+            found.append(
+                f"ingestion.keyFields {key_fields!r} differs from the primary key "
+                f"{list(primary_key)!r}, which is the merge key"
+            )
+    for name in ("exclusionRules", "postUpsertRules"):
+        if ingestion.get(name):
+            found.append(f"ingestion.{name} {ingestion[name]!r} is not compiled")
+    return found
+
+
+def _survivorship_not_compiled(
+    ext: Mapping[str, Any], fields: Sequence[Mapping[str, Any]], role: NodeRole
+) -> list[str]:
+    found: list[str] = []
+    record_level = ext.get("survivorship")
+    if isinstance(record_level, Mapping):
+        strategy = record_level.get("strategy")
+        compiled = {"coalesce", "first_non_null"} if role != NodeRole.INGESTED else set()
+        if str(strategy or "coalesce").lower() not in compiled:
+            found.append(
+                f"survivorship.strategy {strategy!r} is not compiled for a {role.value} table"
+            )
+    for field_elem in fields:
+        derivation = _transform_ext(field_elem).get("derivation")
+        column_level = derivation.get("survivorship") if isinstance(derivation, Mapping) else None
+        if isinstance(column_level, Mapping):
+            found.append(
+                f"column {str(field_elem.get('name') or field_elem['id'])!r}: "
+                f"derivation.survivorship.strategy {column_level.get('strategy')!r} is not compiled"
+            )
+    return found
+
+
 def _collect_dependencies(
     ext: Mapping[str, Any],
     base_table: str | None,
@@ -455,6 +510,10 @@ def parse_transform_document(
         where=str(ext["where"]) if ext.get("where") else None,
         survivorship=_parse_survivorship(ext),
         materialization=str(ext.get("materialization") or "table").lower(),
+        not_compiled=(
+            *_survivorship_not_compiled(ext, fields, role),
+            *_ingestion_not_compiled(ext, module, primary_key),
+        ),
         document=doc,
     )
 

@@ -1,0 +1,114 @@
+# Copyright (c) 2026 Synaptiq
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Survivorship strategies and merge settings that compile does not carry out are refused."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from umf_transform.compile import compile_documents
+
+
+def _doc(transform: dict[str, Any], derivation: dict[str, Any] | None = None) -> dict[str, Any]:
+    label_ext = {"umf.transform": {"derivation": derivation}} if derivation else {}
+    return {
+        "umf": "0.10.0",
+        "id": "commerce.items",
+        "vocabularies": {"umf.transform": {"version": "0.2.0"}},
+        "modules": [
+            {
+                "id": "items",
+                "namespace": "commerce.items",
+                "extensions": {"umf.transform": {"output": {"tableName": "items"}, **transform}},
+                "elements": [
+                    {"id": "f1", "name": "item_id", "kind": "field", "scalarType": "integer"},
+                    {"id": "f2", "name": "region", "kind": "field", "scalarType": "string"},
+                    {
+                        "id": "f3",
+                        "name": "label",
+                        "kind": "field",
+                        "scalarType": "string",
+                        "extensions": label_ext,
+                    },
+                    {
+                        "id": "Item",
+                        "name": "Item",
+                        "kind": "record",
+                        "members": [{"module": "items", "element": f} for f in ("f1", "f2", "f3")],
+                        "keys": [
+                            {
+                                "id": "pk",
+                                "primary": True,
+                                "fields": [{"module": "items", "element": f} for f in ("f1", "f2")],
+                            }
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def _gold(strategy: str) -> dict[str, Any]:
+    rules = [{"column": "label", "sources": ["label", "region"]}]
+    return {"stage": "gold", "survivorship": {"strategy": strategy, "rules": rules}}
+
+
+def _merge(**ingestion: Any) -> dict[str, Any]:
+    return {"stage": "ingested", "ingestion": {"mode": "merge", **ingestion}}
+
+
+def _files(root: Path) -> dict[str, str]:
+    return {str(p.relative_to(root)): p.read_text() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    ("doc", "field", "value"),
+    [
+        (_doc(_gold("latest")), "survivorship.strategy", "'latest'"),
+        (
+            _doc({**_gold("coalesce"), "stage": "ingested"}),
+            "survivorship.strategy",
+            "'coalesce'",
+        ),
+        (
+            _doc(_merge(), {"expression": "label", "survivorship": {"strategy": "custom"}}),
+            "column 'label': derivation.survivorship.strategy",
+            "'custom'",
+        ),
+        (_doc(_merge(keyFields=["item_id"])), "ingestion.keyFields", "['item_id']"),
+        (
+            _doc(_merge(exclusionRules=["label = 'void'"])),
+            "ingestion.exclusionRules",
+            "label = 'void'",
+        ),
+        (
+            _doc(_merge(postUpsertRules=[{"rule": "recount"}])),
+            "ingestion.postUpsertRules",
+            "[{'rule': 'recount'}]",
+        ),
+    ],
+)
+def test_uncompiled_field_is_refused_without_output(
+    tmp_path: Path, doc: dict[str, Any], field: str, value: str
+) -> None:
+    with pytest.raises(ValueError) as error:
+        compile_documents([doc], tmp_path, project_name="p")
+
+    message = str(error.value)
+    assert "table 'items'" in message
+    assert field in message
+    assert value in message
+    assert _files(tmp_path) == {}
+
+
+def test_key_fields_naming_the_primary_key_change_nothing(tmp_path: Path) -> None:
+    key_fields = ["region", {"module": "items", "element": "f1"}]
+    compile_documents([_doc(_merge())], tmp_path / "without", project_name="p")
+    compile_documents([_doc(_merge(keyFields=key_fields))], tmp_path / "with", project_name="p")
+
+    assert _files(tmp_path / "with") == _files(tmp_path / "without")

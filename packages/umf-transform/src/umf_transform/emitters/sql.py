@@ -59,12 +59,18 @@ def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> 
     return f"TRY_CAST({src} AS {target_type})"
 
 
+def _refuse_not_compiled(spec: TableTransformSpec) -> None:
+    if spec.not_compiled:
+        raise ValueError(f"table {spec.table_name!r}: {'; '.join(spec.not_compiled)}")
+
+
 def render_ingested_select_sql(
     spec: TableTransformSpec,
     *,
     from_relation: str,
 ) -> str:
     """Render the raw->ingested SELECT query (shared by SQL and dbt emitters)."""
+    _refuse_not_compiled(spec)
     source_kind = spec.source.kind if spec.source is not None else "delimited"
     projections = [
         f"    {cast_column_sql(col, source_kind=source_kind)} AS {col.name}" for col in spec.columns
@@ -167,6 +173,7 @@ def render_curated_select_sql(
     relation_resolver: Callable[[str], str],
 ) -> str:
     """Render a curated/gold derivation & survivorship SELECT query."""
+    _refuse_not_compiled(spec)
     surv_map = _survivorship_expr_map(spec)
     projections: list[str] = []
     for col in spec.columns:
