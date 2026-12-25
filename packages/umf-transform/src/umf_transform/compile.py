@@ -69,11 +69,12 @@ def _check_source_columns(suite: ExpectationSuite, spec: TableTransformSpec) -> 
             and exp.expectation_type == "expect_column_to_exist"
         ):
             if col.source_column:
-                if (
-                    re.fullmatch(r"[\w$]+", col.source_column)
-                    and col.source_column.casefold() != col.name.casefold()
+                if not re.fullmatch(r"[\w$]+", col.source_column) or (
+                    col.source_column != col.name
+                    and col.source_column.casefold() == col.name.casefold()
                 ):
-                    exp = replace(exp, kwargs={**exp.kwargs, "column": col.source_column})
+                    continue
+                exp = replace(exp, kwargs={**exp.kwargs, "column": col.source_column})
             elif col.expression:
                 continue
         expectations.append(exp)

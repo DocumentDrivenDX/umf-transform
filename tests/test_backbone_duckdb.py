@@ -624,16 +624,27 @@ def test_raw_gate_checks_the_source_column(tmp_path: Path) -> None:
         run_committed_artifacts(tmp_path, {"raw_customers": renamed})
 
 
-@pytest.mark.parametrize("source", ["CUSTOMER_ID", '"customer_id"', "raw_customers.customer_id"])
-def test_raw_gate_accepts_another_spelling_of_the_column(tmp_path: Path, source: str) -> None:
+@pytest.mark.parametrize(
+    ("source", "header"),
+    [
+        ("CUSTOMER_ID", "customer_id"),
+        ('"customer_id"', "customer_id"),
+        ("raw_customers.customer_id", "customer_id"),
+        ("CUSTOMER_ID", "CUSTOMER_ID"),
+        ("raw_customers.cust_id", "cust_id"),
+    ],
+)
+def test_raw_gate_accepts_another_spelling_of_the_column(
+    tmp_path: Path, source: str, header: str
+) -> None:
     doc: Any = _customers_doc()
     customer_id = next(e for e in doc["modules"][0]["elements"] if e["id"] == "customer_id")
     customer_id["extensions"] = {"umf.transform": {"sourceColumn": source}}
     compile_documents([doc], tmp_path, project_name="commerce_pipe")
-    rows = _raw_commerce_inputs()["raw_customers"]
+    rows = [{header: r.pop("customer_id"), **r} for r in _raw_commerce_inputs()["raw_customers"]]
     result = run_committed_artifacts(tmp_path, {"raw_customers": rows})
     kept = [r["customer_id"] for r in result.table_rows["ingested_customers"]]
-    assert sorted(kept) == sorted(r["customer_id"] for r in rows)
+    assert sorted(kept) == sorted(r[header] for r in rows)
 
 
 def test_gold_output_gets_baseline_checks_beside_curated_ones(tmp_path: Path) -> None:
