@@ -532,7 +532,13 @@ def test_module_dependency_and_quality_gates_with_a_shared_name(
     ext = {"stage": "gold", "dependencies": [{"module": "cust"}], **other}
     module["extensions"]["umf.transform"] = ext
     customer_id = {"id": "customer_id", "kind": "field", "scalarType": "string"}
-    module["elements"] = [customer_id | {"allowedValues": [{"string": "C-1"}]}]
+    module["elements"] = [
+        customer_id
+        | {
+            "allowedValues": [{"string": "C-1"}],
+            "extensions": {"umf.transform": {"expression": "customers.customer_id"}},
+        }
+    ]
     customers = _cust_module_doc()
     customers["modules"][0]["extensions"]["umf.transform"]["ingestion"] = {"mode": "overwrite"}
     manifest = compile_documents([customers, summary], tmp_path)
@@ -542,6 +548,7 @@ def test_module_dependency_and_quality_gates_with_a_shared_name(
     for path in ("sql", "dbt/models", "ldp/sql"):
         text = (tmp_path / path / f"{gold['node_id']}.sql").read_text(encoding="utf-8")
         assert "ingested_customers" in text
+        assert " AS customers" in text
 
     row = {"customer_id": "C-1", "tier": "standard", "signup_date": "2026-01-15"}
     result = run_committed_artifacts(tmp_path, {"raw_customers": [row]})

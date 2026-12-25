@@ -484,7 +484,8 @@ def count_name_uses(specs: Sequence[TableTransformSpec]) -> Counter[str]:
 def _name_module_dependencies(specs: Sequence[TableTransformSpec]) -> None:
     """Replace dependencies that match only a module id with that module's table name.
 
-    The node id is used instead when another document also uses the table name.
+    The node id is used instead when another document also uses the table name. A base relation
+    named that way keeps the table name as its alias, so expressions can still qualify with it.
     """
     uses = count_name_uses(specs)
     specs_by_module: dict[str, list[TableTransformSpec]] = {}
@@ -506,7 +507,12 @@ def _name_module_dependencies(specs: Sequence[TableTransformSpec]) -> None:
                 )
                 raise ValueError(msg)
             owner = owners[0]
-            names.append(owner.table_name if uses[owner.table_name] == 1 else owner.node_id)
+            if uses[owner.table_name] == 1:
+                names.append(owner.table_name)
+                continue
+            if not names and spec.base_table is None:
+                spec.base_alias = spec.base_alias or owner.table_name
+            names.append(owner.node_id)
         spec.dependencies = tuple(dict.fromkeys(names))
 
 
