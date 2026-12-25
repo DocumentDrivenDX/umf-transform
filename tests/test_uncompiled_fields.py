@@ -87,6 +87,9 @@ def _files(root: Path) -> dict[str, str]:
         ),
         (_doc(_gold("coalesce", partitionBy=[])), "survivorship.partitionBy", "[]"),
         (_doc(_gold("coalesce", partitionBy=None)), "survivorship.partitionBy", "None"),
+        (_doc(_gold("coalesce", partitionBy=())), "survivorship.partitionBy", "()"),
+        (_doc(_gold("coalesce", orderBy=())), "survivorship.orderBy", "()"),
+        (_doc(_gold("coalesce", priorityOrder=())), "survivorship.priorityOrder", "()"),
         (
             _doc(_gold("coalesce", orderBy=[{"column": "region"}])),
             "survivorship.orderBy",
@@ -120,6 +123,12 @@ def _files(root: Path) -> dict[str, str]:
             "label = 'void'",
         ),
         (_doc(_merge(postUpsertRules=[])), "ingestion.postUpsertRules", "[]"),
+        (_doc({**_merge(), "stage": "gold"}), "ingestion.mode", "'merge'"),
+        (
+            _doc({"stage": "intermediate", "ingestion": {"mode": "overwrite"}}),
+            "ingestion.mode",
+            "'overwrite'",
+        ),
     ],
 )
 def test_uncompiled_field_is_refused_without_output(
@@ -133,6 +142,21 @@ def test_uncompiled_field_is_refused_without_output(
     assert field in message
     assert value in message
     assert _files(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "transform",
+    [
+        _gold("coalesce"),
+        {**_gold("coalesce"), "source": {"relation": "raw"}, "ingestion": {"mode": "overwrite"}},
+    ],
+)
+def test_gold_without_an_uncompiled_mode_still_compiles(
+    tmp_path: Path, transform: dict[str, Any]
+) -> None:
+    compile_documents([_doc(transform)], tmp_path, project_name="p")
+
+    assert "COALESCE(label, region) AS label" in _files(tmp_path)["sql/gold_items.sql"]
 
 
 def test_strategy_of_a_spec_built_in_code_is_refused() -> None:

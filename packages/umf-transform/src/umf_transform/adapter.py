@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -128,11 +128,10 @@ class SurvivorshipRule:
 class SurvivorshipSpec:
     """Record-level survivorship strategy across upstream sources."""
 
-    strategy: Any = "coalesce"
-    partition_by: Any = ()
-    order_by: Any = ()
+    strategy: str = "coalesce"
+    partition_by: tuple[str, ...] = ()
+    order_by: tuple[str, ...] = ()
     rules: tuple[SurvivorshipRule, ...] = ()
-    priority_order: Any = ()
 
 
 @dataclass
@@ -370,6 +369,10 @@ def _parse_join(item: Any, index: int, model: str) -> JoinSpec:
     return JoinSpec(table=table, alias=alias, join_type=join_type, on=on)
 
 
+def _names(raw: Any) -> tuple[str, ...]:
+    return tuple(str(c) for c in raw) if isinstance(raw, Iterable) else ()
+
+
 def _parse_survivorship(ext: Mapping[str, Any]) -> SurvivorshipSpec | None:
     raw = ext.get("survivorship")
     if not isinstance(raw, Mapping):
@@ -384,11 +387,10 @@ def _parse_survivorship(ext: Mapping[str, Any]) -> SurvivorshipSpec | None:
         if isinstance(r, Mapping) and r.get("column")
     )
     return SurvivorshipSpec(
-        strategy=raw.get("strategy", "coalesce"),
-        partition_by=raw.get("partitionBy", ()),
-        order_by=raw.get("orderBy", ()),
+        strategy=str(raw.get("strategy") or "coalesce").lower(),
+        partition_by=_names(raw.get("partitionBy")),
+        order_by=_names(raw.get("orderBy")),
         rules=rules,
-        priority_order=raw.get("priorityOrder", ()),
     )
 
 
@@ -406,10 +408,17 @@ def _ingestion_not_compiled(
     ext: Mapping[str, Any],
     module_id: Any,
     key_ids: list[str],
+    role: NodeRole,
+    source: SourceSpec | None,
 ) -> list[str]:
     raw = ext.get("ingestion")
     ingestion = raw if isinstance(raw, Mapping) else {}
     found: list[str] = []
+    if "mode" in ingestion and source is None:
+        found.append(
+            f"ingestion.mode {ingestion['mode']!r} is not compiled in stage {role.value} "
+            "without a source mapping"
+        )
     if "keyFields" in ingestion:
         key_fields = ingestion["keyFields"]
         if not _names_primary_key(key_fields, module_id, key_ids):
@@ -423,12 +432,29 @@ def _ingestion_not_compiled(
     return found
 
 
+def record_survivorship_not_compiled(survivorship: Mapping[str, Any], role: NodeRole) -> list[str]:
+    """List the settings present in a whole-record ``survivorship`` that no emitter compiles."""
+    found: list[str] = []
+    strategy = survivorship.get("strategy", "coalesce")
+    compiled = {"coalesce", "first_non_null"} if role != NodeRole.INGESTED else set()
+    if str(strategy).lower() not in compiled:
+        found.append(f"survivorship.strategy {strategy!r} is not compiled in stage {role.value}")
+    for name in ("partitionBy", "orderBy", "priorityOrder"):
+        if name in survivorship:
+            found.append(f"survivorship.{name} {survivorship[name]!r} is not compiled")
+    return found
+
+
 def _survivorship_not_compiled(
-    ext: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]
+    ext: Mapping[str, Any], fields: Sequence[Mapping[str, Any]], role: NodeRole
 ) -> list[str]:
     found: list[str] = []
-    if "survivorship" in ext and not isinstance(ext["survivorship"], Mapping):
-        found.append(f"survivorship {ext['survivorship']!r} is not compiled")
+    if "survivorship" in ext:
+        raw = ext["survivorship"]
+        if isinstance(raw, Mapping):
+            found.extend(record_survivorship_not_compiled(raw, role))
+        else:
+            found.append(f"survivorship {raw!r} is not compiled")
     for field_elem in fields:
         derivation = _transform_ext(field_elem).get("derivation")
         if isinstance(derivation, Mapping) and "survivorship" in derivation:
@@ -507,8 +533,10 @@ def parse_transform_document(
         survivorship=_parse_survivorship(ext),
         materialization=str(ext.get("materialization") or "table").lower(),
         not_compiled=(
-            *_survivorship_not_compiled(ext, fields),
-            *_ingestion_not_compiled(ext, module["id"], [str(f["id"]) for f in key_fields]),
+            *_survivorship_not_compiled(ext, fields, role),
+            *_ingestion_not_compiled(
+                ext, module["id"], [str(f["id"]) for f in key_fields], role, source
+            ),
         ),
         document=doc,
     )

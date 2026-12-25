@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
-from umf_transform.adapter import ColumnTransform, TableTransformSpec
+from umf_transform.adapter import (
+    ColumnTransform,
+    TableTransformSpec,
+    record_survivorship_not_compiled,
+)
 from umf_transform.ir import LogicalPlan, NodeRole
 from umf_transform.provenance import PROVENANCE_COLUMNS
 
@@ -62,20 +66,13 @@ def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> 
 def _refuse_not_compiled(spec: TableTransformSpec) -> None:
     found = list(spec.not_compiled)
     survivorship = spec.survivorship
-    if survivorship is not None:
-        compiled = {"coalesce", "first_non_null"} if spec.role != NodeRole.INGESTED else set()
-        if str(survivorship.strategy).lower() not in compiled:
-            found.append(
-                f"survivorship.strategy {survivorship.strategy!r} is not compiled "
-                f"in stage {spec.role.value}"
-            )
-        for name, value in (
-            ("partitionBy", survivorship.partition_by),
-            ("orderBy", survivorship.order_by),
-            ("priorityOrder", survivorship.priority_order),
-        ):
-            if value != ():
-                found.append(f"survivorship.{name} {value!r} is not compiled")
+    if not found and survivorship is not None:
+        settings: dict[str, object] = {"strategy": survivorship.strategy}
+        if survivorship.partition_by:
+            settings["partitionBy"] = survivorship.partition_by
+        if survivorship.order_by:
+            settings["orderBy"] = survivorship.order_by
+        found = record_survivorship_not_compiled(settings, spec.role)
     if found:
         raise ValueError(f"table {spec.table_name!r}: {'; '.join(found)}")
 
