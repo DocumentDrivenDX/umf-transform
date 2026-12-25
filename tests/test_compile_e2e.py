@@ -370,7 +370,7 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
     assert "RANK() OVER (PARTITION BY customer_id ORDER BY _load_ts DESC NULLS LAST)" in cust_sql
 
     gold_sql = (out1 / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
-    assert "COALESCE(c.tier, 'standard') AS preferred_tier" in gold_sql
+    assert "CAST(COALESCE(c.tier, 'standard') AS STRING) AS preferred_tier" in gold_sql
     assert "LEFT JOIN ingested_orders AS o ON c.customer_id = o.customer_id" in gold_sql
     assert "GROUP BY c.customer_id, COALESCE(c.tier, 'standard')" in gold_sql
 

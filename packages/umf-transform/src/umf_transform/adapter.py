@@ -89,6 +89,7 @@ class ColumnTransform:
     scale: int | None = None
     length: int | None = None
     nullable: bool = True
+    type_declared: bool = True
 
 
 _JOIN_TYPES = frozenset({"INNER", "LEFT", "RIGHT", "FULL", "CROSS"})
@@ -286,6 +287,7 @@ def _parse_columns(
                 scale=facets_map.get("scale"),
                 length=length,
                 nullable=is_field_nullable(field_elem, context=context),
+                type_declared=bool(field_elem.get("scalarType")),
             )
         )
     return tuple(parsed)
