@@ -368,6 +368,31 @@ def test_emit_ldp_project_external_catalog_qualified_source_has_no_live_prefix()
     assert "FROM LIVE.`ingested_customers` AS `c`" in gold_sql
 
 
+def _orders_source_sql(relation: str, **source: object) -> str:
+    docs = _commerce_documents()
+    for doc in docs:
+        if doc["id"] == "commerce.orders":
+            doc["modules"][0]["extensions"]["umf.transform"]["source"] = {
+                "kind": "delimited",
+                "relation": relation,
+                **source,
+            }
+    specs, plan = parse_documents(docs)
+    proj = emit_ldp_project(specs, plan, pipeline_name="commerce_ldp")
+    return proj.files["sql/ingested_orders.sql"]
+
+
+def test_emit_ldp_project_external_unqualified_source_has_no_live_prefix() -> None:
+    sql = _orders_source_sql("landing_orders")
+    assert "FROM `landing_orders`" in sql
+    assert "LIVE." not in sql
+
+
+def test_emit_ldp_project_non_external_source_keeps_live_prefix() -> None:
+    sql = _orders_source_sql("landing_orders", external=False)
+    assert "FROM LIVE.`landing_orders`" in sql
+
+
 def test_emit_ldp_project_with_custom_suites_and_drop_row() -> None:
     docs = _commerce_documents()
     specs, plan = parse_documents(docs)
