@@ -186,7 +186,10 @@ def _find_raw_rows(
 ) -> tuple[str, Sequence[Mapping[str, Any]]]:
     load = node.get("load")
     if isinstance(load, Mapping):
-        relation = str(load["source_relation"])
+        relation = load.get("source_relation")
+        if not isinstance(relation, str):
+            msg = f"manifest node {node['node_id']!r} has no load source_relation; recompile the documents"
+            raise ValueError(msg)
         if str(nodes_by_id[relation]["role"]).lower() != "source":
             return relation, engine.fetch_rows(relation)
 

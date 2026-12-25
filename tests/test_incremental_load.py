@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+import json
 from pathlib import Path
 from typing import Any
 
@@ -146,12 +147,15 @@ def test_load_without_upstream_hash_is_refused(
 
 
 @pytest.mark.parametrize("mode", ["append", "merge"])
-def test_load_from_another_model_checks_the_hashes_of_its_rows(tmp_path: Path, mode: str) -> None:
+def test_load_from_another_model_checks_the_rows_of_that_model(tmp_path: Path, mode: str) -> None:
     upstream = _doc()
     upstream["modules"][0]["extensions"]["umf.transform"]["ingestion"] = {"mode": "snapshot"}
     chained = _doc(["seen_at"]) if mode == "merge" else _append_doc()
     chained["id"] = "commerce.chained"
-    ext = chained["modules"][0]["extensions"]["umf.transform"]
+    module = chained["modules"][0]
+    module["elements"] = [e for e in module["elements"] if e["id"] != "rev"]
+    module["elements"][-1]["members"].pop()
+    ext = module["extensions"]["umf.transform"]
     ext["output"] = {"tableName": "chained"}
     ext["source"] = {"relation": "ingested_items"}
     out, engine = tmp_path / "compiled", DuckDbEngine()
@@ -161,9 +165,29 @@ def test_load_from_another_model_checks_the_hashes_of_its_rows(tmp_path: Path, m
     with pytest.raises(ValueError, match=f"{mode} requires the upstream file hash"):
         run_committed_artifacts(out, {"raw_items": plain, "raw_chained": hashed}, engine=engine)
     assert engine.table_columns("ingested_chained") is None
+    unread = [{"unread": 1}]
     for _ in range(2):
-        run_committed_artifacts(out, {"raw_items": hashed, "raw_chained": plain}, engine=engine)
-    assert engine.fetch_rows("ingested_chained") == engine.fetch_rows("ingested_items")
+        result = run_committed_artifacts(
+            out, {"raw_items": hashed, "raw_chained": unread}, engine=engine
+        )
+        assert result.stage_reports[1].diagnostics == (
+            "ingested_chained: ignored undeclared column 'rev' in the batch",
+        )
+    expected = [
+        {k: v for k, v in r.items() if k != "rev"} for r in engine.fetch_rows("ingested_items")
+    ]
+    assert engine.fetch_rows("ingested_chained") == expected
+
+
+def test_manifest_without_the_load_source_is_refused(tmp_path: Path) -> None:
+    out, engine = _compiled(tmp_path, _doc(["seen_at"])), DuckDbEngine()
+    path = out / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    for node in manifest["nodes"]:
+        node.get("load", {}).pop("source_relation", None)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="no load source_relation; recompile the documents"):
+        _load(out, engine, _stamp([_row("1", "a", "1")], "h1"))
 
 
 def test_gate_failure_leaves_target_intact(tmp_path: Path) -> None:
