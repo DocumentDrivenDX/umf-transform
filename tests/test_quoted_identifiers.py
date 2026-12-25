@@ -468,6 +468,33 @@ def test_dbt_sources_yml_splits_qualified_relations(tmp_path: Path) -> None:
     assert "{{ source('analytics', 'orders') }}" in _text(out2, "dbt/models/ingested_orders.sql")
 
 
+def test_dbt_sources_quote_and_escape_odd_relation_parts(tmp_path: Path) -> None:
+    documents = [
+        _module(
+            f"t{i}",
+            ["order-id"],
+            {
+                "stage": "ingested",
+                "output": {"tableName": f"t{i}"},
+                "source": {"kind": "delimited", "relation": relation},
+            },
+            scalars={"order-id": "integer"},
+        )
+        for i, relation in enumerate(["main.`Odd.Name`", "`Odd Db`.raw.orders"])
+    ]
+    out = tmp_path / "c"
+    compile_documents(documents, out, project_name="p")
+    sources = yaml.safe_load(_text(out, "dbt/models/sources.yml"))
+    by_name = {s["name"]: s for s in sources["sources"]}
+    assert by_name["main"]["tables"] == [
+        {"name": "Odd_x2e_Name", "identifier": "Odd.Name", "quoting": {"identifier": True}}
+    ]
+    assert by_name["raw"]["database"] == "Odd Db"
+    assert by_name["raw"]["quoting"] == {"database": True}
+    assert "{{ source('main', 'Odd_x2e_Name') }}" in _text(out, "dbt/models/ingested_t0.sql")
+    assert "{{ source('raw', 'orders') }}" in _text(out, "dbt/models/ingested_t1.sql")
+
+
 def test_dotted_relation_runs_on_duckdb(tmp_path: Path) -> None:
     duckdb = pytest.importorskip("duckdb")
     out = tmp_path / "c"

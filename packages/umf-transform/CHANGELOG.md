@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### dbt sources for odd relation parts
+
+- In `models/sources.yml`, a database, schema or identifier that is not letters, digits and underscores is written with dbt `quoting`, and the source and table names are hex-escaped (`Odd.Name` becomes `Odd_x2e_Name`); the real name stays in `database`, `schema` and `identifier`.
+
 ### Append and merge loads
 
 - `run_committed_artifacts` loads `append` and `merge` models into an existing target, on DuckDB only and in one transaction. Nothing is deleted. A new model column is added; a removed or retyped one is refused.

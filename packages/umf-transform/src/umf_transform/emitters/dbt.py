@@ -109,6 +109,16 @@ def _render_dbt_project_yml(project_name: str, profile_name: str) -> str:
     return yaml.safe_dump(payload, sort_keys=False)
 
 
+_DBT_SAFE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _dbt_safe_name(text: str) -> str:
+    """Map *text* to letters, digits and underscores; other characters become ``_x<hex>_``."""
+    return "".join(
+        c if c.isascii() and (c.isalnum() or c == "_") else f"_x{ord(c):x}_" for c in text
+    )
+
+
 def _source_layout(
     source_nodes: Sequence[str],
 ) -> tuple[list[dict[str, object]], dict[str, tuple[str, str]]]:
@@ -138,19 +148,33 @@ def _source_layout(
     for (database, schema), entries in sorted(
         qualified.items(), key=lambda item: (item[0][1], item[0][0] or "")
     ):
-        name = schema
+        base = _dbt_safe_name(schema)
+        name = base
         counter = 2
         while name in used:
-            name = f"{schema}_{counter}"
+            name = f"{base}_{counter}"
             counter += 1
         used.add(name)
         block: dict[str, object] = {"name": name}
         if database is not None:
             block["database"] = database
         block["schema"] = schema
-        block["tables"] = [{"name": table, "identifier": table} for _, table in entries]
+        block_quoting = {
+            key: True
+            for key, part in (("database", database), ("schema", schema))
+            if part is not None and not _DBT_SAFE.fullmatch(part)
+        }
+        if block_quoting:
+            block["quoting"] = block_quoting
+        tables: list[dict[str, object]] = []
+        for relation, table in entries:
+            entry: dict[str, object] = {"name": _dbt_safe_name(table), "identifier": table}
+            if not _DBT_SAFE.fullmatch(table):
+                entry["quoting"] = {"identifier": True}
+            tables.append(entry)
+            refs[relation] = (name, str(entry["name"]))
+        block["tables"] = tables
         blocks.append(block)
-        refs.update({relation: (name, table) for relation, table in entries})
     return blocks, refs
 
 
