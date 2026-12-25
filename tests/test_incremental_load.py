@@ -126,10 +126,14 @@ def test_append_adds_rows_and_skips_known_file_hash(tmp_path: Path) -> None:
     ]
 
 
-def test_append_without_upstream_hash_is_refused(tmp_path: Path) -> None:
-    out, engine = _compiled(tmp_path, _append_doc()), DuckDbEngine()
-    with pytest.raises(ValueError, match="append requires the upstream file hash"):
+@pytest.mark.parametrize(("mode", "doc"), [("append", _append_doc()), ("merge", _doc(["seen_at"]))])
+def test_load_without_upstream_hash_is_refused(
+    tmp_path: Path, mode: str, doc: dict[str, Any]
+) -> None:
+    out, engine = _compiled(tmp_path, doc), DuckDbEngine()
+    with pytest.raises(ValueError, match=f"{mode} requires the upstream file hash"):
         _load(out, engine, [_row("1", "a", "1")])
+    assert engine.table_columns("ingested_items") is None
 
 
 def test_gate_failure_leaves_target_intact(tmp_path: Path) -> None:

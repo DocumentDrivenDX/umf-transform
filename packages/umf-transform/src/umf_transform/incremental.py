@@ -99,7 +99,7 @@ def _merge_sql(
     fresh = _select_all(
         cols,
         batch,
-        f" WHERE {CHECKSUM} IS NULL OR {CHECKSUM} NOT IN (SELECT {CHECKSUM} FROM {ledger})",
+        f" WHERE {CHECKSUM} NOT IN (SELECT {CHECKSUM} FROM {ledger})",
         lead="0 AS _src, ",
     )
     order = ", ".join(p for p in (plan.order_by, "_src") if p)
@@ -132,9 +132,9 @@ def _validate_plan(node_id: str, plan: LoadPlan) -> None:
 
 def _precheck(node_id: str, plan: LoadPlan, batch_sql: str, raw_rows: Sequence[Any]) -> None:
     _validate_plan(node_id, plan)
-    if plan.mode == "append" and any(not row.get(CHECKSUM) for row in raw_rows):
+    if any(not row.get(CHECKSUM) for row in raw_rows):
         raise ValueError(
-            f"{node_id}: append requires the upstream file hash ({CHECKSUM}) on every row so "
+            f"{node_id}: {plan.mode} requires the upstream file hash ({CHECKSUM}) on every row so "
             "a re-run can be recognised; read the input with read_delimited_file"
         )
     if f"CREATE OR REPLACE TABLE {node_id} AS" not in batch_sql:
@@ -202,8 +202,7 @@ def load_batch(
                 tx_engine.execute_model(
                     node_id,
                     f"INSERT INTO {node_id}__loaded SELECT DISTINCT {CHECKSUM} "
-                    f"FROM {node_id}__batch WHERE {CHECKSUM} IS NOT NULL AND {CHECKSUM} "
-                    f"NOT IN (SELECT {CHECKSUM} FROM {node_id}__loaded)",
+                    f"FROM {node_id}__batch WHERE {CHECKSUM} NOT IN (SELECT {CHECKSUM} FROM {node_id}__loaded)",
                 )
             tx_engine.execute_model(node_id, f"DROP TABLE IF EXISTS {node_id}")
             tx_engine.execute_model(node_id, f"ALTER TABLE {node_id}__next RENAME TO {node_id}")
