@@ -54,6 +54,7 @@ def _spec_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
     has_expression = any(col.expression for col in spec.columns)
     entry["load"] = {
         "mode": "merge" if merge else "append",
+        "source_relation": spec.source.relation,
         "keys": list(spec.primary_key) if merge else [],
         "order_by": ", ".join(e.sql() for e in spec.source.order_by),
         "order_columns": [e.column for e in spec.source.order_by],
