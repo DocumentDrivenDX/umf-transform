@@ -407,7 +407,7 @@ def test_adapt_sql_for_duckdb_normalizes_casts_and_temporal_formats() -> None:
     )
     adapted = adapt_sql_for_duckdb(src)
     assert "-- comment TRY_TO_DATE(x, 'yyyy-MM-dd') STRING" in adapted
-    assert "TRY_CAST(id AS VARCHAR)" in adapted
+    assert "TRY_CAST(id AS STRING)" in adapted
     assert "CAST(TRY_STRPTIME(CAST(dt AS VARCHAR), '%Y-%m-%d') AS DATE)" in adapted
     assert "CAST(TRY_STRPTIME(CAST(dt AS VARCHAR), '%m/%d/%Y') AS DATE)" in adapted
     assert "TRY_STRPTIME(CAST(ts AS VARCHAR), '%Y-%m-%d %H:%M:%S')" in adapted
@@ -635,3 +635,18 @@ def test_gold_output_gets_baseline_checks_beside_curated_ones(tmp_path: Path) ->
     result = run_committed_artifacts(tmp_path, inputs)
     tiers = {r["preferred_tier"] for r in result.table_rows["gold_customer_order_summary"]}
     assert result.success and tiers == {"preferred", "standard", "enterprise"}
+
+
+def _rename_tier(doc: Any, name: str, **settings: Any) -> Any:
+    tier = next(e for e in doc["modules"][0]["elements"] if e["id"] == "tier")
+    tier.pop("allowedValues")
+    tier.update({"name": name, **settings})
+    return doc
+
+
+def test_column_named_string_keeps_its_name(tmp_path: Path) -> None:
+    pytest.importorskip("duckdb")
+    compile_documents([_rename_tier(_customers_doc(), "string")], tmp_path, project_name="p")
+    rows = [{"customer_id": "C-1", "string": "blue", "signup_date": "2026-01-15"}]
+    result = run_committed_artifacts(tmp_path, {"raw_customers": rows})
+    assert [r["string"] for r in result.table_rows["ingested_customers"]] == ["blue"]

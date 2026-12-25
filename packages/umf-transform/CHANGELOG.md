@@ -12,6 +12,7 @@
 - The raw-stage column check of an ingested model looks for a column's `sourceColumn`, and is left out for a column computed by an expression.
 - Gold output is always checked against its whole suite. Uniqueness, not-null, allowed-value and range checks now also run when the document declares a `curated` expectation, so a run that passed before can fail.
 - A gold column whose derivation has only `candidates`, `joinVia` or an object-valued `expression` is refused instead of selecting a same-named column.
+- A column named `string` keeps its name on DuckDB.
 
 ### Merge ingestion: ordering and key checks
 
