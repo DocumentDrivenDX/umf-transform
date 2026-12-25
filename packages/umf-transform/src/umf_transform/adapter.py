@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,6 +90,7 @@ class ColumnTransform:
     scale: int | None = None
     length: int | None = None
     nullable: bool = True
+    type_declared: bool = True
 
 
 _JOIN_TYPES = frozenset({"INNER", "LEFT", "RIGHT", "FULL", "CROSS"})
@@ -286,6 +288,7 @@ def _parse_columns(
                 scale=facets_map.get("scale"),
                 length=length,
                 nullable=is_field_nullable(field_elem, context=context),
+                type_declared=bool(field_elem.get("scalarType")),
             )
         )
     return tuple(parsed)
@@ -473,6 +476,46 @@ def _resolve_dependency(
     raise ValueError(msg)
 
 
+def count_name_uses(specs: Sequence[TableTransformSpec]) -> Counter[str]:
+    """Count how many specs use each name as a node id or table name."""
+    return Counter(name for spec in specs for name in {spec.node_id, spec.table_name})
+
+
+def _name_module_dependencies(specs: Sequence[TableTransformSpec]) -> None:
+    """Replace dependencies that match only a module id with that module's table name.
+
+    The node id is used instead when another document also uses the table name. A base relation
+    named that way keeps the table name as its alias, so expressions can still qualify with it.
+    """
+    uses = count_name_uses(specs)
+    specs_by_module: dict[str, list[TableTransformSpec]] = {}
+    for spec in specs:
+        specs_by_module.setdefault(spec.module_id, []).append(spec)
+
+    for spec in specs:
+        table_refs = {spec.base_table, *(join.table for join in spec.joins)}
+        names: list[str] = []
+        for dep in spec.dependencies:
+            owners = specs_by_module.get(dep, [])
+            if dep in uses or dep in table_refs or not owners:
+                names.append(dep)
+                continue
+            if len(owners) > 1:
+                msg = (
+                    f"ambiguous module dependency {dep!r} referenced by {spec.node_id!r}; "
+                    f"candidate tables: {', '.join(sorted(owner.table_name for owner in owners))}"
+                )
+                raise ValueError(msg)
+            owner = owners[0]
+            if uses[owner.table_name] == 1:
+                names.append(owner.table_name)
+                continue
+            if not names and spec.base_table is None:
+                spec.base_alias = spec.base_alias or owner.table_name
+            names.append(owner.node_id)
+        spec.dependencies = tuple(dict.fromkeys(names))
+
+
 def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
     """Build and cycle-check a :class:`LogicalPlan` from parsed table specs."""
     plan = LogicalPlan()
@@ -518,6 +561,7 @@ def parse_documents(
 ) -> tuple[list[TableTransformSpec], LogicalPlan]:
     """Parse canonical UMF 0.10.0 documents and return specs + validated plan."""
     specs = [parse_transform_document(doc) for doc in documents]
+    _name_module_dependencies(specs)
     plan = build_logical_plan(specs)
     return specs, plan
 
@@ -530,6 +574,7 @@ __all__ = [
     "SurvivorshipSpec",
     "TableTransformSpec",
     "build_logical_plan",
+    "count_name_uses",
     "parse_documents",
     "parse_transform_document",
 ]

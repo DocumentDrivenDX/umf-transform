@@ -18,7 +18,7 @@ Target-agnostic medallion pipeline IR, canonical **UMF 0.10.0** adapter, sibling
 | `umf-transform bootstrap` (`bootstrap.bootstrap_from_rows`; also `bootstrap_from_duckdb`, `bootstrap_from_spark_df`) | Table name + sample rows, a DuckDB connection, or a Spark DataFrame | Inferred UMF document with ingested-stage expectations | None / DuckDB / Spark |
 | `umf-transform compile` (`compile.compile_documents`) | Canonical UMF 0.10.0 YAML/JSON documents | Deterministic `sql/`, `dbt/`, `ldp/`, native + GX `quality/` suites, and SHA-256 `manifest.json` | None (pure Python) |
 | `umf-transform verify` (`backbone.verify_manifest_digests`) | Artifact directory containing `manifest.json` | Verified manifest; fail-closed error on any missing file or digest mismatch | None |
-| `run_committed_artifacts` | Committed artifact directory + raw input rows | `BackboneRunResult` with per-node quality gates and materialized rows | DuckDB by default; Spark via `engine=SparkSqlEngine(session)` |
+| `run_committed_artifacts` | Committed artifact directory + raw input rows | `BackboneRunResult` with per-node quality gates and materialized rows | DuckDB by default; Spark via `engine=SparkSqlEngine(session, use_temp_views=True)`. The default writes tables and needs a catalog that supports table replacement, such as Delta on Databricks. |
 | `run_conformance_suite` | Artifact directory + raw inputs + two or more named engines | Canonical row-parity report across engines | Two SQL engines (e.g. DuckDB + Spark) |
 | `umf-transform validate` | UMF document + JSON rows | Stage-filtered quality result JSON; exit code reflects pass/fail | None (pure-Python executor) |
 | `generate_sample_rows` | UMF document, count, seed, context | Deterministic constraint-aware sample rows | None |

@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
 from umf_quality import (
     Expectation,
     ExpectationSuite,
@@ -200,3 +206,50 @@ def test_profile_rows() -> None:
     assert profile.columns["qty"].max_value == 5
     assert profile.columns["note"].null_count == 2
     assert profile.columns["sku"].distinct_count == 2
+
+
+_DAY = datetime.date(2026, 1, 15)
+_NAIVE = datetime.datetime(2026, 1, 15, 9)
+_AWARE = datetime.datetime(2026, 1, 15, 11, tzinfo=datetime.timezone(datetime.timedelta(hours=2)))
+_FOLD = datetime.datetime(2026, 11, 1, 1, 30, fold=1, tzinfo=ZoneInfo("America/New_York"))
+
+
+@pytest.mark.parametrize(
+    ("cell", "literal", "later"),
+    [
+        (_DAY, "2026-01-15", "2026-01-16"),
+        (_NAIVE, "2026-01-15T09:00:00", "2026-01-15T09:00:01"),
+        (_NAIVE, "2026-01-15T09:00:00Z", "2026-01-15T09:00:01Z"),
+        (_AWARE, "2026-01-15T09:00:00", "2026-01-15T09:00:01"),
+        (_AWARE, "2026-01-15T09:00:00Z", "2026-01-15T09:00:01Z"),
+        (_FOLD, "2026-11-01T06:30:00Z", "2026-11-01T06:30:01Z"),
+    ],
+)
+def test_temporal_cells_match_string_literals(cell: Any, literal: str, later: str) -> None:
+    assert _unexpected("between", cell, min_value=literal, max_value=literal) == 0
+    assert _unexpected("between", cell, min_value=later) == 1
+    assert _unexpected("in_set", cell, value_set=["unparseable", literal]) == 0
+    assert _unexpected("in_set", cell, value_set=[later]) == 1
+
+
+@pytest.mark.parametrize("cell", [_DAY, _NAIVE, _AWARE])
+def test_unparseable_temporal_literal_leaves_cell_unexpected(cell: Any) -> None:
+    assert _unexpected("between", cell, min_value="unparseable") == 1
+    assert _unexpected("in_set", cell, value_set=["unparseable"]) == 1
+
+
+def _unexpected(check: str, cell: Any, **kwargs: Any) -> int:
+    suite = ExpectationSuite(
+        name="temporal",
+        document_id="commerce.customers",
+        record_name="Customer",
+        expectations=[
+            Expectation(
+                expectation_type=f"expect_column_values_to_be_{check}",
+                kwargs={"column": "signup", **kwargs},
+            )
+        ],
+    )
+    result = TabularQualityExecutor().evaluate(suite, [{"signup": cell}, {"signup": None}])
+    assert result.results[0].evaluated_count == 1
+    return result.results[0].unexpected_count

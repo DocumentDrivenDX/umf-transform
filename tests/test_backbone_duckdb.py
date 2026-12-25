@@ -7,13 +7,20 @@ from __future__ import annotations
 
 import ast
 import datetime
+import decimal
 import json
 from pathlib import Path
+from typing import Any
 
+import duckdb
 import pytest
 
 from umf_transform import cli
-from umf_transform.backbone import run_committed_artifacts, verify_manifest_digests
+from umf_transform.backbone import (
+    BackboneRunResult,
+    run_committed_artifacts,
+    verify_manifest_digests,
+)
 from umf_transform.compile import compile_documents
 from umf_transform.sql_runtime import adapt_sql_for_duckdb, split_sql_statements
 
@@ -552,3 +559,87 @@ def test_cli_compile_verify_and_validate_smoke(
     target = out_dir / "sql/ingested_orders.sql"
     target.write_text("-- tampered\n", encoding="utf-8")
     assert cli.main(["verify", str(out_dir)]) == 1
+
+
+def test_date_bounds_and_allowed_values_gate_typed_dates(tmp_path: Path) -> None:
+    doc: Any = _customers_doc()
+    signup = next(e for e in doc["modules"][0]["elements"] if e["id"] == "signup_date")
+    signup["extensions"] = {"umf.transform": {"castFormat": "yyyy-MM-dd"}}
+    signup["facets"] = {"range": {"min": {"date": "2026-01-01"}}}
+    signup["allowedValues"] = [{"date": "2026-01-15"}]
+    compile_documents([doc], tmp_path)
+
+    def run(signup_date: str) -> BackboneRunResult:
+        row = {"customer_id": "C-1", "tier": "standard", "signup_date": signup_date}
+        return run_committed_artifacts(tmp_path, {"raw_customers": [row]})
+
+    rows = run("2026-01-15").table_rows["ingested_customers"]
+    assert rows[0]["signup_date"] == datetime.date(2026, 1, 15)
+    with pytest.raises(ValueError, match="ingested quality check failed"):
+        run("2025-12-31")
+
+
+def _parcels_doc(stage: str, table: str, fields: list[dict[str, object]]) -> dict[str, object]:
+    ext: dict[str, object] = {"stage": stage, "output": {"tableName": table}}
+    if stage == "gold":
+        ext["dependencies"] = [{"module": "parcels"}]
+    return {
+        "umf": "0.10.0",
+        "id": f"commerce.{table}",
+        "modules": [
+            {
+                "id": table,
+                "extensions": {"umf.transform": ext},
+                "elements": [{"kind": "field", **field} for field in fields],
+            }
+        ],
+    }
+
+
+def _derived(name: str, scalar_type: str | None, **transform: object) -> dict[str, object]:
+    declared = {} if scalar_type is None else {"scalarType": scalar_type}
+    return {"id": name, **declared, "extensions": {"umf.transform": transform}}
+
+
+def test_gold_columns_take_their_declared_type(tmp_path: Path) -> None:
+    ingested = _parcels_doc(
+        "ingested",
+        "parcels",
+        [
+            {"id": "weight", "scalarType": "string"},
+            {"id": "shipped", "scalarType": "string"},
+            {"id": "rate", "scalarType": "decimal", "facets": {"precision": 10, "scale": 4}},
+            {"id": "boxes", "scalarType": "integer"},
+        ],
+    )
+    gold = _parcels_doc(
+        "gold",
+        "parcel_facts",
+        [
+            _derived("grams", "integer", sourceColumn="weight"),
+            _derived("shipped_on", "date", sourceColumn="shipped"),
+            _derived("shipped_us", "date", expression="'01/15/2026'", castFormat="MM/dd/yyyy"),
+            _derived("rate", "decimal"),
+            _derived("rate_2", "decimal", sourceColumn="rate")
+            | {"facets": {"precision": 10, "scale": 2}},
+            _derived("pickup", "time", expression="CAST('08:30:00' AS TIME)"),
+            _derived("boxes", None),
+        ],
+    )
+    compile_documents([ingested, gold], tmp_path)
+    raw = {"weight": "1500", "shipped": "2026-01-15", "rate": "12.3456", "boxes": "3"}
+
+    result = run_committed_artifacts(tmp_path, {"raw_parcels": [raw]})
+    assert result.table_rows["gold_parcel_facts"] == [
+        {
+            "grams": 1500,
+            "shipped_on": datetime.date(2026, 1, 15),
+            "shipped_us": datetime.date(2026, 1, 15),
+            "rate": decimal.Decimal("12.3456"),
+            "rate_2": decimal.Decimal("12.35"),
+            "pickup": datetime.time(8, 30),
+            "boxes": 3,
+        }
+    ]
+    with pytest.raises(duckdb.ConversionException, match="heavy"):
+        run_committed_artifacts(tmp_path, {"raw_parcels": [raw | {"weight": "heavy"}]})

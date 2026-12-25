@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Gold columns take their declared type
+
+- Curated and gold projections in the SQL, dbt and LDP output cast each column to its declared type. A value that cannot be converted fails the run (on Spark this needs ANSI mode, the default since Spark 4). A fractional value in a column declared integer is converted to an integer: Spark truncates it, DuckDB rounds it.
+- A date or timestamp column with `castFormat` or `fallbackFormats` is parsed with those patterns, as in ingested models: a value that matches none of them becomes NULL. These patterns are for text input: remove them from a gold column whose upstream column is already a date or timestamp.
+- Not cast: a decimal without both `precision` and `scale`, a `time` column, and a field without `scalarType`.
+
+### Dependencies by module id
+
+- A dependency resolves by node id, then table name, then module id, so `{"module": "<module id>"}` works when the module id differs from its `output.tableName`. A module id shared by several documents is refused with the candidate tables. `baseTable` and `joins[].table` stay table names.
+- When documents share a name, each keeps its own quality suite: the suite files are named by node id instead of table name. The committed run evaluates every suite, including those of documents with a custom `nodeId`, and does not create a table-name view where another node has that name. Manifest nodes carry `table_name`.
+
+### Quality checks on dates and timestamps
+
+- Range and allowed-value checks compare native date and timestamp cells with the suite's string literals as dates and timestamps. A value without a time zone counts as UTC. A literal that cannot be parsed matches no cell. Suites keep their string literals.
+
 ### Merge ingestion: ordering and key checks
 
 - `orderBy` entries may be `{column, direction, nulls}` (default `desc`, `nulls: last`); the winner per key is the first row under the equivalent SQL `ORDER BY`. A bare string still names a column. The old implicit `_load_ts` default is gone: with no `orderBy`, any key with several rows in a batch fails the run.

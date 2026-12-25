@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from umf_quality import (
     Expectation,
@@ -13,6 +16,7 @@ from umf_quality import (
     Severity,
     TabularQualityExecutor,
 )
+from umf_transform.backbone import run_committed_artifacts
 from umf_transform.compile import compile_documents
 
 
@@ -367,7 +371,7 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
     assert "RANK() OVER (PARTITION BY customer_id ORDER BY _load_ts DESC NULLS LAST)" in cust_sql
 
     gold_sql = (out1 / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
-    assert "COALESCE(c.tier, 'standard') AS preferred_tier" in gold_sql
+    assert "CAST(COALESCE(c.tier, 'standard') AS STRING) AS preferred_tier" in gold_sql
     assert "LEFT JOIN ingested_orders AS o ON c.customer_id = o.customer_id" in gold_sql
     assert "GROUP BY c.customer_id, COALESCE(c.tier, 'standard')" in gold_sql
 
@@ -477,3 +481,99 @@ def test_primary_key_gets_not_null_even_when_field_is_nullable(tmp_path: Path) -
     assert tier.startswith("        data_tests:\n          - accepted_values:")
     assert tier.endswith("          - unique")
     assert "not_null" not in tier
+
+
+def _cust_module_doc() -> dict[str, Any]:
+    text = json.dumps(_customers_doc()).replace('"module": "customers"', '"module": "cust"')
+    doc = json.loads(text)
+    doc["modules"][0]["id"] = "cust"
+    return doc
+
+
+def test_dependency_by_module_id(tmp_path: Path) -> None:
+    summary: Any = _customer_order_summary_doc()
+    summary_ext = summary["modules"][0]["extensions"]["umf.transform"]
+    summary_ext["dependencies"] = [{"module": "cust"}, {"module": "orders"}]
+    copy = {
+        "umf": "0.10.0",
+        "id": "commerce.customer_copy",
+        "modules": [
+            {
+                "id": "customer_copy",
+                "extensions": {
+                    "umf.transform": {"stage": "gold", "dependencies": [{"module": "cust"}]}
+                },
+                "elements": [{"id": "customer_id", "kind": "field", "scalarType": "string"}],
+            }
+        ],
+    }
+    manifest = compile_documents([summary, copy, _orders_doc(), _cust_module_doc()], tmp_path)
+
+    depends_on = {node["node_id"]: node["depends_on"] for node in manifest["nodes"]}
+    assert depends_on["gold_customer_order_summary"] == ["ingested_customers", "ingested_orders"]
+    assert depends_on["gold_customer_copy"] == ["ingested_customers"]
+    summary_sql = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
+    assert "-- Dependencies: customers, orders\n" in summary_sql
+    for path, relation in (
+        ("sql", "ingested_customers"),
+        ("dbt/models", "{{ ref('ingested_customers') }}"),
+        ("ldp/sql", "LIVE.ingested_customers"),
+    ):
+        text = (tmp_path / path / "gold_customer_copy.sql").read_text(encoding="utf-8")
+        assert f"FROM {relation} AS customers" in text
+
+
+@pytest.mark.parametrize("other", [{"nodeId": "customers"}, {"output": {"tableName": "customers"}}])
+def test_module_dependency_and_quality_gates_with_a_shared_name(
+    tmp_path: Path, other: dict[str, Any]
+) -> None:
+    summary: Any = _customer_order_summary_doc()
+    module = summary["modules"][0]
+    ext = {"stage": "gold", "dependencies": [{"module": "cust"}], **other}
+    module["extensions"]["umf.transform"] = ext
+    customer_id = {"id": "customer_id", "kind": "field", "scalarType": "string"}
+    module["elements"] = [
+        customer_id
+        | {
+            "allowedValues": [{"string": "C-1"}],
+            "extensions": {"umf.transform": {"expression": "customers.customer_id"}},
+        }
+    ]
+    customers = _cust_module_doc()
+    customers["modules"][0]["extensions"]["umf.transform"]["ingestion"] = {"mode": "overwrite"}
+    manifest = compile_documents([customers, summary], tmp_path)
+
+    [gold] = [node for node in manifest["nodes"] if node["role"] == "gold"]
+    assert gold["depends_on"] == ["ingested_customers"]
+    for path in ("sql", "dbt/models", "ldp/sql"):
+        text = (tmp_path / path / f"{gold['node_id']}.sql").read_text(encoding="utf-8")
+        assert "ingested_customers" in text
+        assert " AS customers" in text
+
+    row = {"customer_id": "C-1", "tier": "standard", "signup_date": "2026-01-15"}
+    result = run_committed_artifacts(tmp_path, {"raw_customers": [row]})
+    assert result.table_rows[gold["node_id"]] == [{"customer_id": "C-1"}]
+    for bad, node_id in (
+        ({"tier": "unlisted"}, "ingested_customers"),
+        ({"customer_id": "C-2"}, gold["node_id"]),
+    ):
+        with pytest.raises(ValueError, match=f"quality check failed for {node_id}:.*in_set"):
+            run_committed_artifacts(tmp_path, {"raw_customers": [row | bad]})
+
+
+def test_ambiguous_module_id_dependency_is_refused(tmp_path: Path) -> None:
+    other = _cust_module_doc()
+    other["modules"][0]["extensions"]["umf.transform"]["output"]["tableName"] = "customers_eu"
+    summary: Any = _customer_order_summary_doc()
+    summary_ext = summary["modules"][0]["extensions"]["umf.transform"]
+    summary_ext["dependencies"] = [{"module": "cust"}]
+    docs = [summary, _orders_doc(), _cust_module_doc(), other]
+    with pytest.raises(ValueError, match=r"'cust'.*customers, customers_eu"):
+        compile_documents(docs, tmp_path)
+
+
+def test_base_table_is_not_resolved_as_module_id(tmp_path: Path) -> None:
+    summary: Any = _customer_order_summary_doc()
+    summary["modules"][0]["extensions"]["umf.transform"]["baseTable"] = "cust"
+    with pytest.raises(ValueError, match="unknown upstream dependency 'cust'"):
+        compile_documents([summary, _orders_doc(), _cust_module_doc()], tmp_path)
