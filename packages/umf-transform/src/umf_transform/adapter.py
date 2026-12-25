@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -170,6 +170,7 @@ class TableTransformSpec:
     survivorship: SurvivorshipSpec | None = None
     materialization: str = "table"
     document: dict[str, Any] = field(default_factory=dict)
+    not_compiled: tuple[str, ...] = ()
 
 
 def _transform_ext(node: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -218,12 +219,12 @@ def _check_path_name(value: str, label: str, document_id: str) -> None:
         raise ValueError(msg)
 
 
-def _extract_primary_key(
+def _primary_key_fields(
     record: Mapping[str, Any] | None,
     module: Mapping[str, Any],
-) -> tuple[str, ...]:
+) -> list[Mapping[str, Any]]:
     if not isinstance(record, Mapping):
-        return ()
+        return []
     by_id = {
         str(e["id"]): e
         for e in module.get("elements") or []
@@ -232,15 +233,15 @@ def _extract_primary_key(
     keys = [k for k in record.get("keys") or [] if isinstance(k, Mapping)]
     primary = next((k for k in keys if k.get("primary")), keys[0] if keys else None)
     if primary is None:
-        return ()
-    cols: list[str] = []
+        return []
+    found: list[Mapping[str, Any]] = []
     for ref in primary.get("fields") or []:
         if not isinstance(ref, Mapping):
             continue
         elem = by_id.get(str(ref.get("element", "")))
         if elem is not None:
-            cols.append(str(elem.get("name") or elem["id"]))
-    return tuple(cols)
+            found.append(elem)
+    return found
 
 
 def _extract_cast_pattern(raw: Any) -> str | None:
@@ -398,6 +399,10 @@ def _parse_join(item: Any, index: int, model: str) -> JoinSpec:
     return JoinSpec(table=table, alias=alias, join_type=join_type, on=on)
 
 
+def _names(raw: Any) -> tuple[str, ...]:
+    return tuple(str(c) for c in raw) if isinstance(raw, Iterable) else ()
+
+
 def _parse_survivorship(ext: Mapping[str, Any]) -> SurvivorshipSpec | None:
     raw = ext.get("survivorship")
     if not isinstance(raw, Mapping):
@@ -413,10 +418,81 @@ def _parse_survivorship(ext: Mapping[str, Any]) -> SurvivorshipSpec | None:
     )
     return SurvivorshipSpec(
         strategy=str(raw.get("strategy") or "coalesce").lower(),
-        partition_by=tuple(str(c) for c in raw.get("partitionBy") or ()),
-        order_by=tuple(str(c) for c in raw.get("orderBy") or ()),
+        partition_by=_names(raw.get("partitionBy")),
+        order_by=_names(raw.get("orderBy")),
         rules=rules,
     )
+
+
+def _names_primary_key(key_fields: Any, module_id: Any, key_ids: list[str]) -> bool:
+    if not isinstance(key_fields, list | tuple):
+        return False
+    ids = [
+        ref.get("element") if isinstance(ref, Mapping) and ref.get("module") == module_id else ref
+        for ref in key_fields
+    ]
+    return all(isinstance(i, str) for i in ids) and sorted(ids) == sorted(key_ids)
+
+
+def _ingestion_not_compiled(
+    ext: Mapping[str, Any],
+    module_id: Any,
+    key_ids: list[str],
+    role: NodeRole,
+    source: SourceSpec | None,
+) -> list[str]:
+    raw = ext.get("ingestion")
+    ingestion = raw if isinstance(raw, Mapping) else {}
+    found: list[str] = []
+    if "mode" in ingestion and source is None:
+        found.append(
+            f"ingestion.mode {ingestion['mode']!r} is not compiled in stage {role.value} "
+            "without a source mapping"
+        )
+    if "keyFields" in ingestion:
+        key_fields = ingestion["keyFields"]
+        if not _names_primary_key(key_fields, module_id, key_ids):
+            found.append(
+                f"ingestion.keyFields {key_fields!r} is not a list of the field ids of "
+                f"the primary key {key_ids!r}, which is the merge key"
+            )
+    for name in ("exclusionRules", "postUpsertRules"):
+        if name in ingestion:
+            found.append(f"ingestion.{name} {ingestion[name]!r} is not compiled")
+    return found
+
+
+def record_survivorship_not_compiled(survivorship: Mapping[str, Any], role: NodeRole) -> list[str]:
+    """List the settings present in a whole-record ``survivorship`` that no emitter compiles."""
+    found: list[str] = []
+    strategy = survivorship.get("strategy", "coalesce")
+    compiled = {"coalesce", "first_non_null"} if role != NodeRole.INGESTED else set()
+    if str(strategy).lower() not in compiled:
+        found.append(f"survivorship.strategy {strategy!r} is not compiled in stage {role.value}")
+    for name in ("partitionBy", "orderBy", "priorityOrder"):
+        if name in survivorship:
+            found.append(f"survivorship.{name} {survivorship[name]!r} is not compiled")
+    return found
+
+
+def _survivorship_not_compiled(
+    ext: Mapping[str, Any], fields: Sequence[Mapping[str, Any]], role: NodeRole
+) -> list[str]:
+    found: list[str] = []
+    if "survivorship" in ext:
+        raw = ext["survivorship"]
+        if isinstance(raw, Mapping):
+            found.extend(record_survivorship_not_compiled(raw, role))
+        else:
+            found.append(f"survivorship {raw!r} is not compiled")
+    for field_elem in fields:
+        derivation = _transform_ext(field_elem).get("derivation")
+        if isinstance(derivation, Mapping) and "survivorship" in derivation:
+            found.append(
+                f"column {str(field_elem.get('name') or field_elem['id'])!r}: "
+                f"derivation.survivorship {derivation['survivorship']!r} is not compiled"
+            )
+    return found
 
 
 def _collect_dependencies(
@@ -464,7 +540,8 @@ def parse_transform_document(
     base_table = str(ext["baseTable"]) if ext.get("baseTable") else None
     deps = _collect_dependencies(ext, base_table, joins)
 
-    primary_key = _extract_primary_key(record, module)
+    key_fields = _primary_key_fields(record, module)
+    primary_key = tuple(str(f.get("name") or f["id"]) for f in key_fields)
     source = _parse_source(ext, table_name, role)
     if source is not None and source.mode == "incremental" and not primary_key:
         raise ValueError(f"{table_name}: merge ingestion requires a declared primary key")
@@ -487,6 +564,12 @@ def parse_transform_document(
         where=str(ext["where"]) if ext.get("where") else None,
         survivorship=_parse_survivorship(ext),
         materialization=str(ext.get("materialization") or "table").lower(),
+        not_compiled=(
+            *_survivorship_not_compiled(ext, fields, role),
+            *_ingestion_not_compiled(
+                ext, module["id"], [str(f["id"]) for f in key_fields], role, source
+            ),
+        ),
         document=doc,
     )
 

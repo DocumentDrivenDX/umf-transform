@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
-from umf_transform.adapter import ColumnTransform, TableTransformSpec
+from umf_transform.adapter import (
+    ColumnTransform,
+    TableTransformSpec,
+    record_survivorship_not_compiled,
+)
 from umf_transform.ir import LogicalPlan, NodeRole
 from umf_transform.provenance import PROVENANCE_COLUMNS
 
@@ -74,12 +78,27 @@ def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> 
     return f"TRY_CAST({src} AS {target_type})"
 
 
+def _refuse_not_compiled(spec: TableTransformSpec) -> None:
+    found = list(spec.not_compiled)
+    survivorship = spec.survivorship
+    if not found and survivorship is not None:
+        settings: dict[str, object] = {"strategy": survivorship.strategy}
+        if survivorship.partition_by:
+            settings["partitionBy"] = survivorship.partition_by
+        if survivorship.order_by:
+            settings["orderBy"] = survivorship.order_by
+        found = record_survivorship_not_compiled(settings, spec.role)
+    if found:
+        raise ValueError(f"table {spec.table_name!r}: {'; '.join(found)}")
+
+
 def render_ingested_select_sql(
     spec: TableTransformSpec,
     *,
     from_relation: str,
 ) -> str:
     """Render the raw->ingested SELECT query (shared by SQL and dbt emitters)."""
+    _refuse_not_compiled(spec)
     source_kind = spec.source.kind if spec.source is not None else "delimited"
     projections = [
         f"    {cast_column_sql(col, source_kind=source_kind)} AS {col.name}" for col in spec.columns
@@ -194,6 +213,7 @@ def render_curated_select_sql(
     relation_resolver: Callable[[str], str],
 ) -> str:
     """Render a curated/gold derivation & survivorship SELECT query."""
+    _refuse_not_compiled(spec)
     surv_map = _survivorship_expr_map(spec)
     projections: list[str] = []
     for col in spec.columns:
