@@ -200,9 +200,13 @@ def _without_meta(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(stripped, key=lambda r: r["order-id"])
 
 
+def _hashed(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{**row, "meta_source_checksum": "h1"} for row in rows]
+
+
 def test_committed_artifacts_run_on_duckdb(compiled: Path) -> None:
     pytest.importorskip("duckdb")
-    result = run_committed_artifacts(compiled, {"raw orders": ROWS})
+    result = run_committed_artifacts(compiled, {"raw orders": _hashed(ROWS)})
     assert _without_meta(result.table_rows["ingested_orders"]) == _expected_rows()
     assert _without_meta(result.table_rows["gold_order copy"]) == [
         {"order-id": 7, "select": "s7", 'say"hi': "h7"},
@@ -284,7 +288,7 @@ def test_hostile_node_id_and_key_stay_out_of_string_literals(tmp_path: Path) -> 
     assert "(back<U+005C><U+0027>quote)')" in sql
     rows = [{key: "1", "label": "a"}, {key: "1", "label": "b"}]
     with pytest.raises(Exception, match="ingested_it<U\\+005C><U\\+0027>s: duplicate key"):
-        run_committed_artifacts(out, {"raw_items": rows})
+        run_committed_artifacts(out, {"raw_items": _hashed(rows)})
 
 
 def test_spark_string_literal_escapes_backslash_then_quote() -> None:
