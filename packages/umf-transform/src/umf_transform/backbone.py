@@ -125,36 +125,12 @@ def verify_manifest_digests(artifact_dir: Path | str) -> dict[str, Any]:
     return manifest
 
 
-def _resolve_table_name(
-    node: Mapping[str, Any],
-    files: Mapping[str, Any],
-) -> str:
-    explicit = node.get("table_name")
-    if isinstance(explicit, str) and explicit:
-        return explicit
-
-    node_id = str(node["node_id"])
-    role = str(node.get("role", "")).lower()
-    prefixes = {
-        "ingested": ("ingested_",),
-        "gold": ("gold_",),
-        "curated": ("gold_", "curated_"),
-        "intermediate": ("int_",),
-    }.get(role, ())
-
-    candidates = [node_id]
-    for prefix in prefixes:
-        if node_id.startswith(prefix):
-            candidates.append(node_id.removeprefix(prefix))
-
-    for candidate in candidates:
-        if f"quality/{candidate}.json" in files:
-            return candidate
-    return candidates[-1]
-
-
-def _load_quality_suite(path: Path) -> ExpectationSuite:
-    payload = json.loads(path.read_text(encoding="utf-8"))
+def _load_quality_suite(root: Path, table_name: str, files: Mapping[str, Any]) -> ExpectationSuite:
+    relpath = f"quality/{table_name}.json"
+    if relpath not in files:
+        msg = f"manifest lists no {relpath!r}; recompile the documents"
+        raise ValueError(msg)
+    payload = json.loads((root / relpath).read_text(encoding="utf-8"))
     expectations = [
         Expectation(
             expectation_type=item["type"],
@@ -187,15 +163,13 @@ def _format_failures(result: SuiteResult) -> str:
 
 def _evaluate_gate(
     executor: QualityExecutor,
-    suite: ExpectationSuite | None,
+    suite: ExpectationSuite,
     rows: Sequence[Mapping[str, Any]],
     *,
     stage: QualityStage,
     node_id: str,
     fail_on_quality_error: bool,
-) -> SuiteResult | None:
-    if suite is None:
-        return None
+) -> SuiteResult:
     result = executor.evaluate(suite, rows, stage=stage)
     if not result.passed and fail_on_quality_error:
         msg = f"{stage.value} quality check failed for {node_id}: {_format_failures(result)}"
@@ -238,7 +212,7 @@ def _execute_ingested_node(
     root: Path,
     node: Mapping[str, Any],
     table_name: str,
-    suite: ExpectationSuite | None,
+    suite: ExpectationSuite,
     *,
     nodes_by_id: Mapping[str, Mapping[str, Any]],
     raw_inputs: Mapping[str, Sequence[Mapping[str, Any]]],
@@ -297,9 +271,7 @@ def _execute_ingested_node(
             node_id=node_id,
             fail_on_quality_error=fail_on_quality_error,
         )
-    passed = (raw_quality is None or raw_quality.passed) and (
-        output_quality is None or output_quality.passed
-    )
+    passed = raw_quality.passed and (output_quality is None or output_quality.passed)
     report = StageExecutionReport(
         node_id=node_id,
         table_name=table_name,
@@ -317,7 +289,7 @@ def _execute_curated_node(
     root: Path,
     node: Mapping[str, Any],
     table_name: str,
-    suite: ExpectationSuite | None,
+    suite: ExpectationSuite,
     *,
     engine: SqlEngine,
     executor: QualityExecutor,
@@ -329,15 +301,11 @@ def _execute_curated_node(
     engine.execute_model(node_id, sql_text)
     rows = engine.fetch_rows(node_id)
 
-    has_curated = suite is not None and any(
-        exp.stage == QualityStage.CURATED for exp in suite.expectations
-    )
-    eval_stage = QualityStage.CURATED if has_curated else QualityStage.ANY
     output_quality = _evaluate_gate(
         executor,
         suite,
         rows,
-        stage=eval_stage,
+        stage=QualityStage.ANY,
         node_id=node_id,
         fail_on_quality_error=fail_on_quality_error,
     )
@@ -347,7 +315,7 @@ def _execute_curated_node(
         role=role,
         row_count=len(rows),
         output_quality=output_quality,
-        passed=output_quality is None or output_quality.passed,
+        passed=output_quality.passed,
     )
     return report, rows
 
@@ -393,10 +361,11 @@ def run_committed_artifacts(
             msg = f"missing committed SQL artifact {sql_rel!r} in manifest"
             raise ValueError(msg)
 
-        table_name = _resolve_table_name(node, files)
-        suite_rels = (f"quality/{nid}.json", f"quality/{table_name}.json")
-        quality_rel = next((rel for rel in suite_rels if rel in files), None)
-        suite = _load_quality_suite(root / quality_rel) if quality_rel else None
+        table_name = node.get("table_name")
+        if not isinstance(table_name, str) or not table_name:
+            msg = f"manifest node {nid!r} has no table_name; recompile the documents"
+            raise ValueError(msg)
+        suite = _load_quality_suite(root, table_name, files)
 
         if role == "ingested":
             report, rows = _execute_ingested_node(

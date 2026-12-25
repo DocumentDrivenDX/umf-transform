@@ -101,9 +101,9 @@ flowchart LR
 1. Parses all input documents via `adapter.parse_documents` and builds a validated, cycle-checked `LogicalPlan`.
 2. Emits deterministic `sql/<node_id>.sql` files in topological order.
 3. Emits a complete `dbt/` project (`dbt_project.yml`, `models/sources.yml`, `models/schema.yml`, `models/<node_id>.sql`).
-4. Synthesizes `quality/<table_name>.json` expectation suites and matching `quality/<table_name>.gx.json` Great Expectations exports via `umf_quality.baseline` and `umf_quality.gx_suite`. When another document also uses the table name, the files are named by node id.
+4. Synthesizes `quality/<table_name>.json` expectation suites and matching `quality/<table_name>.gx.json` Great Expectations exports via `umf_quality.baseline` and `umf_quality.gx_suite`.
 5. Emits a Databricks LDP project (`ldp/pipeline.json` plus `ldp/sql/<node_id>.sql` with inline dataset constraints).
-6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact.
+6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact. Each non-source node records its `table_name`, which names its `quality/<table_name>.json` suite; node ids and table names must be unique, ignoring case, and no table name may be the node id of another model; no two models may write the same quality file.
 
 ## Incremental Load and Provenance
 
@@ -147,6 +147,6 @@ The workbook stores the whole document in a hidden `Original` sheet, checksummed
 
 ## Entry Points & Execution Surface
 
-`umf_transform.backbone.run_committed_artifacts(artifact_dir, raw_inputs)` consumes only `manifest.json`, committed `sql/*.sql` scripts, and committed `quality/*.json` suites after verifying SHA-256 digests, and executes them through the `SqlEngine` protocol: `DuckDbEngine` by default or `conformance.SparkSqlEngine(session, use_temp_views=True)` for a Spark / Spark Connect session. Without `use_temp_views=True`, `SparkSqlEngine` writes tables and needs a catalog that supports table replacement, such as Delta on Databricks. `run_conformance_suite` replays the same artifacts on two or more named engines and compares canonicalized rows.
+`umf_transform.backbone.run_committed_artifacts(artifact_dir, raw_inputs)` consumes only `manifest.json`, committed `sql/*.sql` scripts, and committed `quality/*.json` suites after verifying SHA-256 digests, and executes them through the `SqlEngine` protocol, refusing a non-source node without a `table_name` or a listed suite: `DuckDbEngine` by default or `conformance.SparkSqlEngine(session, use_temp_views=True)` for a Spark / Spark Connect session. Without `use_temp_views=True`, `SparkSqlEngine` writes tables and needs a catalog that supports table replacement, such as Delta on Databricks. `run_conformance_suite` replays the same artifacts on two or more named engines and compares canonicalized rows.
 
 The full list of commands and entry functions, their inputs, outputs, and required engines lives in the [What it does](../../../packages/umf-transform/README.md#what-it-does) table; its [Limits](../../../packages/umf-transform/README.md#limits) list states where support stops, including what the Excel review cannot edit and the uninterpreted cast options.

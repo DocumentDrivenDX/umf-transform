@@ -63,6 +63,7 @@ Rows from other inputs have NULL in any of these they do not supply.
 
 ## Limits
 
+- A gold column's derivation `candidates`, `joinVia` and object-valued `expression` are not compiled. A column that has one of them needs a string `expression`, a `sourceColumn` or a survivorship rule; otherwise compile refuses the document.
 - Merge and append loads into an existing target need an engine that implements `TransactionalEngine` (`transaction()` and `table_columns()`). Only `DuckDbEngine` does; any other engine, including `SparkSqlEngine`, is refused with `NotImplementedError` naming the supported engines. The emitted SQL, dbt and LDP files do not implement the append and merge rules.
 - A load into an existing target refuses a removed column or a changed column type and asks for the table to be migrated first; a new model column is added with NULL on old rows. Append and merge also refuse a load with any row lacking `meta_source_checksum`, the file hash that identifies the batch, and change nothing, so read files with `provenance.read_delimited_file`.
 - Formatted casts read only the date or timestamp pattern: `adapter._extract_cast_pattern` accepts a plain string or a cast object's `pattern` member, and the SQL emitters try each pattern with `TRY_TO_TIMESTAMP`. Other cast options such as `dialect`, `locale`, `timezone`, `version`, and `failurePolicy` stay uninterpreted metadata.

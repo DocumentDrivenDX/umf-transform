@@ -9,6 +9,21 @@
 - `append` skips batches whose hash the target already holds. `merge` keeps one row per primary key, chosen by `orderBy`: duplicates within a batch that it does not decide fail the load, and a tie between the stored row and a new one goes to the new row. It records in `<node>__loaded` the hash of each file with a row left after the batch is reduced to one row per key, so a reloaded file that is recorded changes nothing. An unrecorded file stays out only if its `orderBy` values are the same on reload, which a column filled from `meta_load_dt` or `meta_snapshot_dt` does not ensure.
 - Ingested models carry `meta_source_checksum`, `meta_source_offset`, `meta_snapshot_dt` and `meta_load_dt`; the `meta_` prefix is reserved. `provenance.read_delimited_file` reads a delimited file and fills them.
 
+### Compile, quality gates and values
+
+- A document is refused when its `nodeId` or `tableName` is `.`, `..` or contains a path separator, and compile writes nothing when an output path would leave the output directory.
+- Decimal `precision` and `scale` facets must be integers with precision 1 to 38 and scale 0 to precision; anything else is refused.
+- Node ids and table names must be unique across documents, ignoring case: two documents cannot share either, and one document's table name cannot be the node id of another. Table names whose quality files collide, such as `orders` and `orders.gx`, are refused too. A source relation that is the node id of a model is an upstream dependency.
+- Each non-source node in `manifest.json` has a new `table_name` key, and a run refuses a node without it or without its `quality/<table_name>.json` suite. Recompile artifacts made by an earlier version.
+- `migrate-tablespec` keeps a column's `source_column` when it is the column's only transform setting.
+- The raw-stage column check of an ingested model looks for a renamed column's `sourceColumn`, with its exact case. It is left out when `sourceColumn` differs from the target only by case, when it is quoted or qualified, and for a column computed by an expression.
+- Gold output is always checked against its whole suite. Uniqueness, not-null, allowed-value and range checks now also run when the document declares a `curated` expectation, so a run that passed before can fail.
+- A gold column whose derivation has only `candidates`, `joinVia` or an object-valued `expression` is refused instead of selecting a same-named column.
+- A column named `string` keeps its name on DuckDB.
+- `mostly` now applies in the default quality executor as it does on Spark; before, a declared `mostly` was ignored there and any unexpected value failed the check.
+- Allowed values and ranges of decimal columns are compared as decimals.
+- An unquoted date or date-time in a YAML document stays text, as in the YAML 1.2 core schema.
+
 ### Gold columns take their declared type
 
 - Curated and gold projections in the SQL, dbt and LDP output cast each column to its declared type. A value that cannot be converted fails the run (on Spark this needs ANSI mode, the default since Spark 4). A fractional value in a column declared integer is converted to an integer: Spark truncates it, DuckDB rounds it.
@@ -18,7 +33,7 @@
 ### Dependencies by module id
 
 - A dependency resolves by node id, then table name, then module id, so `{"module": "<module id>"}` works when the module id differs from its `output.tableName`. A module id shared by several documents is refused with the candidate tables. `baseTable` and `joins[].table` stay table names.
-- When documents share a name, each keeps its own quality suite: the suite files are named by node id instead of table name. The committed run evaluates every suite, including those of documents with a custom `nodeId`, and does not create a table-name view where another node has that name. Manifest nodes carry `table_name`.
+- The committed run evaluates the suite of every document, including those with a custom `nodeId`. It creates no table-name view where another node has that name.
 
 ### Quality checks on dates and timestamps
 

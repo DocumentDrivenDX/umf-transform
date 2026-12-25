@@ -179,7 +179,7 @@ def _build_element_transform_ext(col: Mapping[str, Any], col_name: str) -> dict[
     if derivation is not None:
         transform_ext["derivation"] = derivation
 
-    if transform_ext and isinstance(col.get("source_column"), str) and col["source_column"]:
+    if isinstance(col.get("source_column"), str) and col["source_column"]:
         transform_ext["sourceColumn"] = col["source_column"]
     return transform_ext
 

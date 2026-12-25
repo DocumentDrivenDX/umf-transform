@@ -27,8 +27,17 @@ _TYPED_SOURCE_KINDS = {"parquet", "delta", "table"}
 def sql_type_for(col: ColumnTransform) -> str:
     """Map a :class:`ColumnTransform` scalar type and facets to target SQL type."""
     if col.scalar_type == "decimal":
-        precision = col.precision or 18
-        scale = col.scale if col.scale is not None else 2
+        precision = 18 if col.precision is None else col.precision
+        scale = 2 if col.scale is None else col.scale
+        if type(precision) is not int or type(scale) is not int:
+            msg = f"column {col.name!r}: decimal precision and scale must be integers"
+            raise ValueError(msg)
+        if not (1 <= precision <= 38 and 0 <= scale <= precision):
+            msg = (
+                f"column {col.name!r}: DECIMAL({precision}, {scale}) needs precision 1 to 38 "
+                "and scale 0 to precision"
+            )
+            raise ValueError(msg)
         return f"DECIMAL({precision}, {scale})"
     return _SQL_SCALAR_TYPE.get(col.scalar_type, "STRING")
 
@@ -54,12 +63,12 @@ def _temporal_formats(col: ColumnTransform) -> list[str]:
 def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> str:
     """Build deterministic SQL cast expression for one column."""
     src = col.source_column or col.name
+    target_type = sql_type_for(col)
     if col.expression:
         return col.expression
     formats = _temporal_formats(col)
     if formats:
         return _temporal_cast_sql(src, col.scalar_type, formats)
-    target_type = sql_type_for(col)
     if source_kind in _TYPED_SOURCE_KINDS:
         return f"CAST({src} AS {target_type})"
     return f"TRY_CAST({src} AS {target_type})"
@@ -169,13 +178,14 @@ def _resolved_relation(ref: str, original: str, alias: str | None) -> str:
 
 def _curated_cast_sql(col: ColumnTransform, expr: str) -> str:
     """Cast *expr* to the declared type, or keep it where a cast would lose or change data."""
+    target_type = sql_type_for(col)
     unsized_decimal = col.scalar_type == "decimal" and None in (col.precision, col.scale)
     if not col.type_declared or col.scalar_type == "time" or unsized_decimal:
         return expr
     formats = _temporal_formats(col)
     if formats:
         return _temporal_cast_sql(expr, col.scalar_type, formats)
-    return f"CAST({expr} AS {sql_type_for(col)})"
+    return f"CAST({expr} AS {target_type})"
 
 
 def render_curated_select_sql(
@@ -187,8 +197,14 @@ def render_curated_select_sql(
     surv_map = _survivorship_expr_map(spec)
     projections: list[str] = []
     for col in spec.columns:
-        expr = surv_map.get(col.name) or col.expression or col.source_column or col.name
-        projections.append(f"    {_curated_cast_sql(col, expr)} AS {col.name}")
+        expr = surv_map.get(col.name) or col.expression or col.source_column
+        if not expr and col.uncompiled_derivation:
+            msg = (
+                f"model {spec.table_name!r}, column {col.name!r}: candidates, joinVia and "
+                "structured expressions are not compiled; give the column an expression"
+            )
+            raise ValueError(msg)
+        projections.append(f"    {_curated_cast_sql(col, expr or col.name)} AS {col.name}")
     select_body = ",\n".join(projections) if projections else "    *"
 
     base_source = spec.base_table or (

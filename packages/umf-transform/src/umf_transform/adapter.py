@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -103,6 +102,7 @@ class ColumnTransform:
     length: int | None = None
     nullable: bool = True
     type_declared: bool = True
+    uncompiled_derivation: bool = False
 
 
 _JOIN_TYPES = frozenset({"INNER", "LEFT", "RIGHT", "FULL", "CROSS"})
@@ -209,6 +209,15 @@ def _default_node_id(table_name: str, role: NodeRole, explicit: Any) -> str:
     return table_name
 
 
+def _check_path_name(value: str, label: str, document_id: str) -> None:
+    if value in {"", ".", ".."} or any(ch in value for ch in "/\\\0"):
+        msg = (
+            f"document {document_id!r}: {label} {value!r} must be a plain file name "
+            "without path separators"
+        )
+        raise ValueError(msg)
+
+
 def _extract_primary_key(
     record: Mapping[str, Any] | None,
     module: Mapping[str, Any],
@@ -287,6 +296,11 @@ def _parse_columns(
             p for p in (_extract_cast_pattern(item) for item in raw_fallbacks) if p is not None
         )
         expr = ov.get("expression") or col_ext.get("expression") or deriv.get("expression")
+        uncompiled = (
+            "candidates" in deriv
+            or "joinVia" in deriv
+            or not (expr is None or isinstance(expr, str))
+        )
         cast_fmt = _extract_cast_pattern(ov.get("castFormat") or col_ext.get("castFormat"))
         parsed.append(
             ColumnTransform(
@@ -300,6 +314,7 @@ def _parse_columns(
                 scale=facets_map.get("scale"),
                 length=length,
                 nullable=is_field_nullable(field_elem, context=context),
+                uncompiled_derivation=uncompiled,
                 type_declared=bool(field_elem.get("scalarType")),
             )
         )
@@ -443,6 +458,8 @@ def parse_transform_document(
     role = _resolve_role(ext.get("stage") or ext.get("role") or ext.get("layer"))
     node_id = _default_node_id(table_name, role, ext.get("nodeId"))
     document_id = str(doc.get("id") or module["id"])
+    _check_path_name(table_name, "tableName", document_id)
+    _check_path_name(node_id, "nodeId", document_id)
     joins = _parse_joins(ext, document_id=document_id, table_name=table_name)
     base_table = str(ext["baseTable"]) if ext.get("baseTable") else None
     deps = _collect_dependencies(ext, base_table, joins)
@@ -488,18 +505,22 @@ def _resolve_dependency(
     raise ValueError(msg)
 
 
-def count_name_uses(specs: Sequence[TableTransformSpec]) -> Counter[str]:
-    """Count how many specs use each name as a node id or table name."""
-    return Counter(name for spec in specs for name in {spec.node_id, spec.table_name})
+def _reject_shared_names(specs: Sequence[TableTransformSpec]) -> None:
+    owners: dict[str, tuple[int, str]] = {}
+    for index, spec in enumerate(specs):
+        for label, name in (("tableName", spec.table_name), ("nodeId", spec.node_id)):
+            owner, owner_label = owners.setdefault(name.casefold(), (index, label))
+            if owner != index:
+                msg = (
+                    f"{owner_label} of document {specs[owner].document_id!r} and {label} of "
+                    f"document {spec.document_id!r} are both {name!r} (compared without case)"
+                )
+                raise ValueError(msg)
 
 
 def _name_module_dependencies(specs: Sequence[TableTransformSpec]) -> None:
-    """Replace dependencies that match only a module id with that module's table name.
-
-    The node id is used instead when another document also uses the table name. A base relation
-    named that way keeps the table name as its alias, so expressions can still qualify with it.
-    """
-    uses = count_name_uses(specs)
+    """Replace dependencies that match only a module id with that module's table name."""
+    known = {name for spec in specs for name in (spec.node_id, spec.table_name)}
     specs_by_module: dict[str, list[TableTransformSpec]] = {}
     for spec in specs:
         specs_by_module.setdefault(spec.module_id, []).append(spec)
@@ -509,7 +530,7 @@ def _name_module_dependencies(specs: Sequence[TableTransformSpec]) -> None:
         names: list[str] = []
         for dep in spec.dependencies:
             owners = specs_by_module.get(dep, [])
-            if dep in uses or dep in table_refs or not owners:
+            if dep in known or dep in table_refs or not owners:
                 names.append(dep)
                 continue
             if len(owners) > 1:
@@ -518,18 +539,13 @@ def _name_module_dependencies(specs: Sequence[TableTransformSpec]) -> None:
                     f"candidate tables: {', '.join(sorted(owner.table_name for owner in owners))}"
                 )
                 raise ValueError(msg)
-            owner = owners[0]
-            if uses[owner.table_name] == 1:
-                names.append(owner.table_name)
-                continue
-            if not names and spec.base_table is None:
-                spec.base_alias = spec.base_alias or owner.table_name
-            names.append(owner.node_id)
+            names.append(owners[0].table_name)
         spec.dependencies = tuple(dict.fromkeys(names))
 
 
 def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
     """Build and cycle-check a :class:`LogicalPlan` from parsed table specs."""
+    _reject_shared_names(specs)
     plan = LogicalPlan()
     by_node = {spec.node_id: spec for spec in specs}
     by_table = {spec.table_name: spec for spec in specs}
@@ -537,15 +553,18 @@ def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
     for spec in specs:
         deps: set[str] = set()
         if spec.source is not None:
-            plan.add(
-                PlanNode(
-                    node_id=spec.source.relation,
-                    role=NodeRole.SOURCE,
-                    physical_names={spec.source.relation},
-                    external=spec.source.external,
+            relation = spec.source.relation
+            model = by_node.get(relation)
+            if model is None or model.role == NodeRole.SOURCE:
+                plan.add(
+                    PlanNode(
+                        node_id=relation,
+                        role=NodeRole.SOURCE,
+                        physical_names={relation},
+                        external=spec.source.external,
+                    )
                 )
-            )
-            deps.add(spec.source.relation)
+            deps.add(relation)
 
         for dep in spec.dependencies:
             deps.add(_resolve_dependency(dep, spec.node_id, by_node, by_table))
@@ -586,7 +605,6 @@ __all__ = [
     "SurvivorshipSpec",
     "TableTransformSpec",
     "build_logical_plan",
-    "count_name_uses",
     "parse_documents",
     "parse_transform_document",
 ]
