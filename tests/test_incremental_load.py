@@ -145,6 +145,27 @@ def test_load_without_upstream_hash_is_refused(
         assert ledger == [{"meta_source_checksum": "h1"}]
 
 
+@pytest.mark.parametrize("mode", ["append", "merge"])
+def test_load_from_another_model_checks_the_hashes_of_its_rows(tmp_path: Path, mode: str) -> None:
+    upstream = _doc()
+    upstream["modules"][0]["extensions"]["umf.transform"]["ingestion"] = {"mode": "snapshot"}
+    chained = _doc(["seen_at"]) if mode == "merge" else _append_doc()
+    chained["id"] = "commerce.chained"
+    ext = chained["modules"][0]["extensions"]["umf.transform"]
+    ext["output"] = {"tableName": "chained"}
+    ext["source"] = {"relation": "ingested_items"}
+    out, engine = tmp_path / "compiled", DuckDbEngine()
+    compile_documents([chained, upstream], out, project_name="items_pipe")
+    plain = [_row("1", "a", "1")]
+    hashed = _stamp(plain, "h1")
+    with pytest.raises(ValueError, match=f"{mode} requires the upstream file hash"):
+        run_committed_artifacts(out, {"raw_items": plain, "raw_chained": hashed}, engine=engine)
+    assert engine.table_columns("ingested_chained") is None
+    for _ in range(2):
+        run_committed_artifacts(out, {"raw_items": hashed, "raw_chained": plain}, engine=engine)
+    assert engine.fetch_rows("ingested_chained") == engine.fetch_rows("ingested_items")
+
+
 def test_gate_failure_leaves_target_intact(tmp_path: Path) -> None:
     doc = _doc(["seen_at"])
     doc["modules"][0]["elements"][1]["nullability"] = "required"

@@ -184,6 +184,12 @@ def _find_raw_rows(
     raw_inputs: Mapping[str, Sequence[Mapping[str, Any]]],
     engine: SqlEngine,
 ) -> tuple[str, Sequence[Mapping[str, Any]]]:
+    load = node.get("load")
+    if isinstance(load, Mapping):
+        relation = str(load["source_relation"])
+        if str(nodes_by_id[relation]["role"]).lower() != "source":
+            return relation, engine.fetch_rows(relation)
+
     source_ids = [
         str(dep)
         for dep in node.get("depends_on", [])
