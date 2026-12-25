@@ -232,12 +232,11 @@ def _execute_ingested_node(
     )
 
     sql_text = (root / f"sql/{node_id}.sql").read_text(encoding="utf-8")
-    alias = table_name.casefold()
     alias_sql = None
-    if alias not in {name.casefold() for name in nodes_by_id}:
-        kind = "TABLE" if alias in {name.casefold() for name in raw_inputs} else "VIEW"
-        quoted = "`" + table_name.replace("`", "``") + "`"
-        alias_sql = f"CREATE OR REPLACE {kind} {quoted} AS SELECT * FROM {node_id};"
+    if "." not in table_name and table_name.casefold() not in {n.casefold() for n in nodes_by_id}:
+        view = "`" + table_name.replace("`", "``") + "`"
+        relation = f"`{node_id}`" if node_id.isidentifier() else node_id
+        alias_sql = f"CREATE OR REPLACE VIEW {view} AS SELECT * FROM {relation};"
     diagnostics: tuple[str, ...] = ()
     load = node.get("load")
     if isinstance(load, Mapping):

@@ -65,6 +65,7 @@ _ZONE_LETTERS_MESSAGE = (
     "supported zone pattern letters: X, XX, XXX, XXXX, x, xx, xxx, xxxx, Z, ZZ, ZZZ"
 )
 _RAISE_ERROR_RE = re.compile(r"\braise_error\s*\(", re.IGNORECASE)
+_CREATE_VIEW_RE = re.compile(r'CREATE OR REPLACE VIEW "((?:[^"]|"")+)"(?= AS )')
 _TEMPORAL_FN_RE = re.compile(r"\b(TRY_TO_DATE|TRY_TO_TIMESTAMP)\s*\(", re.IGNORECASE)
 
 
@@ -434,6 +435,7 @@ class DuckDbEngine:
         import duckdb
 
         self._conn = duckdb.connect(database)
+        self._registered: set[str] = set()
 
     def register_rows(
         self,
@@ -458,6 +460,7 @@ class DuckDbEngine:
         col_defs = ", ".join(f"{_quote_ident(col)} {col_types[col]}" for col in columns)
         quoted_table = _quote_ident(table_name)
         self._conn.execute(f"CREATE OR REPLACE TABLE {quoted_table} ({col_defs})")
+        self._registered.add(table_name.casefold())
 
         col_list = ", ".join(_quote_ident(col) for col in columns)
         placeholders = ", ".join("?" for _ in columns)
@@ -470,10 +473,18 @@ class DuckDbEngine:
         )
 
     def execute_model(self, node_id: str, sql: str) -> None:
-        """Split, DuckDB-adapt, and execute committed *sql* for *node_id*."""
+        """Split, DuckDB-adapt, and execute committed *sql* for *node_id*.
+
+        A view named like a registered table is created as a table, because DuckDB cannot
+        replace a table with a view.
+        """
         del node_id
-        for stmt in split_sql_statements(sql):
-            self._conn.execute(adapt_sql_for_duckdb(stmt))
+        for raw_stmt in split_sql_statements(sql):
+            stmt = adapt_sql_for_duckdb(raw_stmt)
+            view = _CREATE_VIEW_RE.match(stmt)
+            if view and view[1].replace('""', '"').casefold() in self._registered:
+                stmt = stmt.replace("VIEW", "TABLE", 1)
+            self._conn.execute(stmt)
 
     def fetch_rows(self, table_name: str) -> list[dict[str, Any]]:
         """Query all rows from *table_name* as dicts."""

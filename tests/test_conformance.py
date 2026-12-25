@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime
 import decimal
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -438,15 +439,24 @@ def test_run_conformance_suite_end_to_end(commerce_artifacts: Path, spark_sessio
     assert {v for r in rows for k, v in r.items() if k.startswith("meta_")} == {None}
 
 
+def _compile_customers(out: Path, table: str, node_id: str, relation: str) -> None:
+    doc: Any = _commerce_customers_doc()
+    ext = doc["modules"][0]["extensions"]["umf.transform"]
+    ext |= {"nodeId": node_id, "output": {"tableName": table}, "source": {"relation": relation}}
+    compile_documents([doc], out)
+
+
 @pytest.mark.apache_spark
 @pytest.mark.parametrize(
-    ("table", "node_id", "relation", "extra_input"),
+    ("table", "node_id", "relation", "input_names", "has_view"),
     [
-        ("my-customers", "crm", "raw_customers", None),
-        ("order", "crm", "raw_customers", None),
-        ("Customers", "customers", "raw_customers", None),
-        ("Customers", "crm", "customers", None),
-        ("customers", "crm", "raw_customers", "customers"),
+        ("my-customers", "crm", "raw_customers", ["raw_customers"], True),
+        ("order", "crm", "raw_customers", ["raw_customers"], True),
+        ("sales.customers", "crm", "raw_customers", ["raw_customers"], False),
+        ("Customers", "customers", "raw_customers", ["raw_customers"], False),
+        ("Customers", "crm", "customers", ["customers"], False),
+        ("customers", "crm", "raw_customers", ["customers"], True),
+        ("customers", "crm", "raw_customers", ["raw_customers", "customers"], True),
     ],
 )
 def test_ingested_model_runs_with_any_table_name(
@@ -455,20 +465,50 @@ def test_ingested_model_runs_with_any_table_name(
     table: str,
     node_id: str,
     relation: str,
-    extra_input: str | None,
+    input_names: list[str],
+    has_view: bool,
 ) -> None:
-    doc: Any = _commerce_customers_doc()
-    ext = doc["modules"][0]["extensions"]["umf.transform"]
-    ext |= {"nodeId": node_id, "output": {"tableName": table}, "source": {"relation": relation}}
-    compile_documents([doc], tmp_path)
+    _compile_customers(tmp_path, table, node_id, relation)
     rows = _raw_commerce_inputs()["raw_customers"]
-    inputs = {relation: rows} | ({extra_input: rows[:1]} if extra_input else {})
+    inputs = {name: rows[: len(rows) - i] for i, name in enumerate(input_names)}
     spark = SparkSqlEngine(spark_session, use_temp_views=True)
     for engine, name in ((DuckDbEngine(), table), (spark, f"`{table}`")):
         model = run_committed_artifacts(tmp_path, inputs, engine=engine).table_rows[node_id]
-        assert len(model) == len(rows)
-        if table.casefold() not in {node_id, relation}:
+        assert [r["customer_id"] for r in model] == ["C-1", "C-2"]
+        assert {r["signup_date"] for r in model} == {
+            datetime.date(2026, 1, 15),
+            datetime.date(2026, 2, 20),
+        }
+        if has_view:
             assert engine.fetch_rows(name) == model
+
+
+@pytest.mark.apache_spark
+@pytest.mark.parametrize("node_id", ["lateral", "`my-crm`"])
+def test_table_name_view_selects_from_any_spark_node_id(
+    tmp_path: Path, spark_session: Any, node_id: str
+) -> None:
+    _compile_customers(tmp_path, "customers", node_id, "raw_customers")
+    engine = SparkSqlEngine(spark_session, use_temp_views=True)
+    result = run_committed_artifacts(tmp_path, _raw_commerce_inputs(), engine=engine)
+    assert engine.fetch_rows("customers") == result.table_rows[node_id]
+
+
+def test_table_name_of_a_raw_input_stays_a_view_and_runs_again(tmp_path: Path) -> None:
+    created: list[str] = []
+
+    class RecordingEngine(DuckDbEngine):
+        def execute_model(self, node_id: str, sql: str) -> None:
+            created.extend(re.findall(r"CREATE OR REPLACE (\w+)", sql))
+            super().execute_model(node_id, sql)
+
+    _compile_customers(tmp_path, "customers", "crm", "raw_customers")
+    rows = _raw_commerce_inputs()["raw_customers"]
+    engine = RecordingEngine()
+    for inputs in ({"customers": rows}, {"customers": rows}, {"raw_customers": rows[:1]}):
+        model = run_committed_artifacts(tmp_path, inputs, engine=engine).table_rows["crm"]
+        assert engine.fetch_rows("customers") == model
+    assert created == ["TABLE", "VIEW"] * 3
 
 
 def test_conformance_suite_reports_divergence_after_quality_failure(
