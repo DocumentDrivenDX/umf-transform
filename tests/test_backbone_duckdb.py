@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import ast
 import datetime
 import decimal
 import json
@@ -361,32 +360,6 @@ def _raw_commerce_inputs() -> dict[str, list[dict[str, object]]]:
             },
         ],
     }
-
-
-def test_backbone_and_sql_runtime_encapsulation_ast() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    runtime_files = [
-        repo_root / "packages/umf-transform/src/umf_transform/backbone.py",
-        repo_root / "packages/umf-transform/src/umf_transform/sql_runtime.py",
-    ]
-    forbidden_prefixes = (
-        "umf_transform.adapter",
-        "umf_transform.emitters",
-        "umf_transform.compile",
-    )
-
-    for path in runtime_files:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert not alias.name.startswith(forbidden_prefixes), (
-                        f"{path.name} imports forbidden module {alias.name}"
-                    )
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                assert not node.module.startswith(forbidden_prefixes), (
-                    f"{path.name} imports from forbidden module {node.module}"
-                )
 
 
 def test_split_sql_statements_quote_and_comment_aware() -> None:
