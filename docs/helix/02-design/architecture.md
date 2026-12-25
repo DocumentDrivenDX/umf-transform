@@ -59,6 +59,7 @@ flowchart LR
 - `umf_transform.ir` defines `NodeRole`, `LogicalEdge`, `PlanNode`, and `LogicalPlan` (`topological_order()`, `fanout()`, `detect_cycle()`). It contains zero SQL dialect strings and zero dbt references.
 - `umf_transform.schema_facts` derives `ColumnTest` (`relationship`, `accepted_values`, `unique`) and `ColumnContract` directly from canonical UMF 0.10.0 records, fields, relationships, and `umf.quality` expectations. Target model resolution uses an injected `ResolveTarget` callback so core never constructs `ref(...)`, `ingested_`, or `gold_` names directly.
 - Encapsulation invariant (verified by AST import tests): neither `ir.py` nor `schema_facts.py` may import `umf_transform.emitters` or any `dbt` package.
+- Layering rule: core (`ir`, `schema_facts`) imports no emitters and no `dbt`; every other module except `adapter`, `compile`, `cli`, the package `__init__`, the emitters and the Excel review module (`excel_review`) imports none of `adapter`, emitters or `compile`; `umf_quality` never imports `umf_transform`. `tests/test_import_boundaries.py` verifies this with an AST walk that resolves relative imports.
 
 ## Sibling Emitters
 
