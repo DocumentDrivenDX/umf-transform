@@ -10,7 +10,7 @@
 
 ### Survivorship and merge settings that are not compiled
 
-- Compile now refuses, naming the table, the field and the value: a whole-record `survivorship.strategy` other than `coalesce` and `first_non_null`, whole-record `survivorship.partitionBy` and `orderBy`, any whole-record survivorship on an ingested table, any column-level `derivation.survivorship`, `ingestion.keyFields` that are not the field ids of the primary key, and `ingestion.exclusionRules` and `ingestion.postUpsertRules`, even when empty. These were accepted and ignored before.
+- Compile now refuses, naming the table, the field and the value: a whole-record `survivorship.strategy` other than `coalesce` and `first_non_null`, whole-record `survivorship.partitionBy`, `orderBy` and `priorityOrder`, any whole-record survivorship on an ingested table, any column-level `derivation.survivorship`, `ingestion.keyFields` that are not the field ids of the primary key, and `ingestion.exclusionRules` and `ingestion.postUpsertRules`. A field that is present but empty is refused too. These were accepted and ignored before.
 
 ### Excel review
 

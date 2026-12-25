@@ -128,9 +128,10 @@ class SurvivorshipRule:
 class SurvivorshipSpec:
     """Record-level survivorship strategy across upstream sources."""
 
-    strategy: str = "coalesce"
-    partition_by: tuple[str, ...] = ()
-    order_by: tuple[str, ...] = ()
+    strategy: Any = "coalesce"
+    partition_by: Any = ()
+    order_by: Any = ()
+    priority_order: Any = ()
     rules: tuple[SurvivorshipRule, ...] = ()
 
 
@@ -196,12 +197,12 @@ def _default_node_id(table_name: str, role: NodeRole, explicit: Any) -> str:
     return table_name
 
 
-def _extract_primary_key(
+def _primary_key_fields(
     record: Mapping[str, Any] | None,
     module: Mapping[str, Any],
-) -> tuple[str, ...]:
+) -> list[Mapping[str, Any]]:
     if not isinstance(record, Mapping):
-        return ()
+        return []
     by_id = {
         str(e["id"]): e
         for e in module.get("elements") or []
@@ -210,15 +211,15 @@ def _extract_primary_key(
     keys = [k for k in record.get("keys") or [] if isinstance(k, Mapping)]
     primary = next((k for k in keys if k.get("primary")), keys[0] if keys else None)
     if primary is None:
-        return ()
-    cols: list[str] = []
+        return []
+    found: list[Mapping[str, Any]] = []
     for ref in primary.get("fields") or []:
         if not isinstance(ref, Mapping):
             continue
         elem = by_id.get(str(ref.get("element", "")))
         if elem is not None:
-            cols.append(str(elem.get("name") or elem["id"]))
-    return tuple(cols)
+            found.append(elem)
+    return found
 
 
 def _extract_cast_pattern(raw: Any) -> str | None:
@@ -383,9 +384,10 @@ def _parse_survivorship(ext: Mapping[str, Any]) -> SurvivorshipSpec | None:
         if isinstance(r, Mapping) and r.get("column")
     )
     return SurvivorshipSpec(
-        strategy=str(raw.get("strategy") or "coalesce"),
-        partition_by=tuple(str(c) for c in raw.get("partitionBy") or ()),
-        order_by=tuple(str(c) for c in raw.get("orderBy") or ()),
+        strategy=raw.get("strategy", "coalesce"),
+        partition_by=raw.get("partitionBy", ()),
+        order_by=raw.get("orderBy", ()),
+        priority_order=raw.get("priorityOrder", ()),
         rules=rules,
     )
 
@@ -399,16 +401,14 @@ def _key_field_id(ref: Any, module_id: Any) -> str:
 def _ingestion_not_compiled(
     ext: Mapping[str, Any],
     module_id: Any,
-    fields: Sequence[Mapping[str, Any]],
-    primary_key: Sequence[str],
+    key_ids: list[str],
 ) -> list[str]:
     raw = ext.get("ingestion")
     ingestion = raw if isinstance(raw, Mapping) else {}
     found: list[str] = []
-    key_fields = ingestion.get("keyFields")
-    if key_fields is not None:
+    if "keyFields" in ingestion:
+        key_fields = ingestion["keyFields"]
         refs = key_fields if isinstance(key_fields, list | tuple) else [key_fields]
-        key_ids = [str(f["id"]) for f in fields if str(f.get("name") or f["id"]) in primary_key]
         if sorted(_key_field_id(ref, module_id) for ref in refs) != sorted(key_ids):
             found.append(
                 f"ingestion.keyFields {key_fields!r} differs from the field ids of the "
@@ -420,15 +420,18 @@ def _ingestion_not_compiled(
     return found
 
 
-def _column_survivorship_not_compiled(fields: Sequence[Mapping[str, Any]]) -> list[str]:
+def _survivorship_not_compiled(
+    ext: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]
+) -> list[str]:
     found: list[str] = []
+    if "survivorship" in ext and not isinstance(ext["survivorship"], Mapping):
+        found.append(f"survivorship {ext['survivorship']!r} is not compiled")
     for field_elem in fields:
         derivation = _transform_ext(field_elem).get("derivation")
-        column_level = derivation.get("survivorship") if isinstance(derivation, Mapping) else None
-        if isinstance(column_level, Mapping):
+        if isinstance(derivation, Mapping) and "survivorship" in derivation:
             found.append(
                 f"column {str(field_elem.get('name') or field_elem['id'])!r}: "
-                f"derivation.survivorship.strategy {column_level.get('strategy')!r} is not compiled"
+                f"derivation.survivorship {derivation['survivorship']!r} is not compiled"
             )
     return found
 
@@ -476,7 +479,8 @@ def parse_transform_document(
     base_table = str(ext["baseTable"]) if ext.get("baseTable") else None
     deps = _collect_dependencies(ext, base_table, joins)
 
-    primary_key = _extract_primary_key(record, module)
+    key_fields = _primary_key_fields(record, module)
+    primary_key = tuple(str(f.get("name") or f["id"]) for f in key_fields)
     source = _parse_source(ext, table_name, role)
     if source is not None and source.mode == "incremental" and not primary_key:
         raise ValueError(f"{table_name}: merge ingestion requires a declared primary key")
@@ -500,8 +504,8 @@ def parse_transform_document(
         survivorship=_parse_survivorship(ext),
         materialization=str(ext.get("materialization") or "table").lower(),
         not_compiled=(
-            *_column_survivorship_not_compiled(fields),
-            *_ingestion_not_compiled(ext, module["id"], fields, primary_key),
+            *_survivorship_not_compiled(ext, fields),
+            *_ingestion_not_compiled(ext, module["id"], [str(f["id"]) for f in key_fields]),
         ),
         document=doc,
     )

@@ -64,7 +64,7 @@ def _refuse_not_compiled(spec: TableTransformSpec) -> None:
     survivorship = spec.survivorship
     if survivorship is not None:
         compiled = {"coalesce", "first_non_null"} if spec.role != NodeRole.INGESTED else set()
-        if survivorship.strategy.lower() not in compiled:
+        if str(survivorship.strategy).lower() not in compiled:
             found.append(
                 f"survivorship.strategy {survivorship.strategy!r} is not compiled "
                 f"in stage {spec.role.value}"
@@ -72,9 +72,10 @@ def _refuse_not_compiled(spec: TableTransformSpec) -> None:
         for name, value in (
             ("partitionBy", survivorship.partition_by),
             ("orderBy", survivorship.order_by),
+            ("priorityOrder", survivorship.priority_order),
         ):
-            if value:
-                found.append(f"survivorship.{name} {list(value)!r} is not compiled")
+            if value != ():
+                found.append(f"survivorship.{name} {value!r} is not compiled")
     if found:
         raise ValueError(f"table {spec.table_name!r}: {'; '.join(found)}")
 

@@ -76,11 +76,21 @@ def _files(root: Path) -> dict[str, str]:
     [
         (_doc(_gold("latest")), "survivorship.strategy", "'latest'"),
         (
-            _doc(_gold("coalesce", partitionBy=["item_id"])),
-            "survivorship.partitionBy",
-            "['item_id']",
+            _doc({"stage": "gold", "survivorship": "latest"}),
+            "survivorship",
+            "'latest'",
         ),
-        (_doc(_gold("coalesce", orderBy=["region"])), "survivorship.orderBy", "['region']"),
+        (_doc(_gold("coalesce", partitionBy=[])), "survivorship.partitionBy", "[]"),
+        (
+            _doc(_gold("coalesce", orderBy="region DESC")),
+            "survivorship.orderBy",
+            "'region DESC'",
+        ),
+        (
+            _doc(_gold("coalesce", priorityOrder=["region"])),
+            "survivorship.priorityOrder",
+            "['region']",
+        ),
         (
             _doc({**_gold("coalesce"), "stage": "ingested"}),
             "survivorship.strategy",
@@ -88,7 +98,7 @@ def _files(root: Path) -> dict[str, str]:
         ),
         (
             _doc(_merge(), {"expression": "label", "survivorship": {"strategy": "coalesce"}}),
-            "column 'label': derivation.survivorship.strategy",
+            "column 'label': derivation.survivorship",
             "'coalesce'",
         ),
         (_doc(_merge(keyFields=["f1"])), "ingestion.keyFields", "['f1']"),
