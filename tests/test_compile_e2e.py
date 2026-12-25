@@ -540,3 +540,20 @@ def test_shared_model_names_are_refused(
         (ext if setting == "nodeId" else ext["output"])[setting] = name
     with pytest.raises(ValueError, match=rf"commerce\.orders.*commerce\.customers.*{setting}"):
         compile_documents(docs, tmp_path / "out", project_name="commerce_pipe")
+
+
+def test_gold_candidates_without_an_expression_are_refused(tmp_path: Path) -> None:
+    doc: Any = _customer_order_summary_doc()
+    column = next(e for e in doc["modules"][0]["elements"] if e["id"] == "order_count")
+    derivation: dict[str, Any] = {
+        "candidates": [{"sourceRef": {"module": "orders", "element": "order_id"}}]
+    }
+    column["extensions"] = {"umf.transform": {"derivation": derivation}}
+    docs = [doc, _orders_doc(), _customers_doc()]
+    with pytest.raises(ValueError, match="'customer_order_summary', column 'order_count'"):
+        compile_documents(docs, tmp_path, project_name="commerce_pipe")
+
+    derivation["expression"] = "COUNT(o.order_id)"
+    compile_documents(docs, tmp_path, project_name="commerce_pipe")
+    gold_sql = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
+    assert "COUNT(o.order_id) AS order_count" in gold_sql

@@ -38,6 +38,7 @@ Target-agnostic medallion pipeline IR, canonical **UMF 0.10.0** adapter, sibling
 
 ## Limits
 
+- A gold column's derivation `candidates`, `joinVia` and object-valued `expression` are not compiled. A column that has one of them needs a string `expression`, a `sourceColumn` or a survivorship rule; otherwise compile refuses the document.
 - Formatted casts read only the date or timestamp pattern: `adapter._extract_cast_pattern` accepts a plain string or a cast object's `pattern` member, and the SQL emitters try each pattern with `TRY_TO_TIMESTAMP`. Other cast options such as `dialect`, `locale`, `timezone`, `version`, and `failurePolicy` stay uninterpreted metadata.
 - The Excel review keeps every member, but not every member has a cell. Members without one (unknown members, other modules and records, the module description, core relationship metadata, the `rowCountBetween` and `pattern` quality shorthands, facets other than range, length, precision and scale) are carried in the workbook unchanged and are edited in the source document. So is text a cell cannot hold exactly (over 32,767 characters, or with control characters, carriage returns or `_xHHHH_` sequences): its cell shows a `[kept in workbook: …]` notice that can be replaced or emptied, not edited in part.
 - Renaming rewrites only the record's members and key fields. Removing or renaming searches whole words, so a column with a common name, such as `total`, is often refused.

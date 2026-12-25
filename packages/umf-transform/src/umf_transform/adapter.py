@@ -89,6 +89,7 @@ class ColumnTransform:
     scale: int | None = None
     length: int | None = None
     nullable: bool = True
+    uncompiled_derivation: bool = False
 
 
 _JOIN_TYPES = frozenset({"INNER", "LEFT", "RIGHT", "FULL", "CROSS"})
@@ -282,6 +283,9 @@ def _parse_columns(
             p for p in (_extract_cast_pattern(item) for item in raw_fallbacks) if p is not None
         )
         expr = ov.get("expression") or col_ext.get("expression") or deriv.get("expression")
+        uncompiled = bool(deriv.get("candidates") or deriv.get("joinVia")) or not (
+            expr is None or isinstance(expr, str)
+        )
         cast_fmt = _extract_cast_pattern(ov.get("castFormat") or col_ext.get("castFormat"))
         parsed.append(
             ColumnTransform(
@@ -295,6 +299,7 @@ def _parse_columns(
                 scale=facets_map.get("scale"),
                 length=length,
                 nullable=is_field_nullable(field_elem, context=context),
+                uncompiled_derivation=uncompiled,
             )
         )
     return tuple(parsed)

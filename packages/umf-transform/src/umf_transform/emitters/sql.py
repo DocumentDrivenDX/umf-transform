@@ -179,8 +179,14 @@ def render_curated_select_sql(
     surv_map = _survivorship_expr_map(spec)
     projections: list[str] = []
     for col in spec.columns:
-        expr = surv_map.get(col.name) or col.expression or col.source_column or col.name
-        projections.append(f"    {expr} AS {col.name}")
+        expr = surv_map.get(col.name) or col.expression or col.source_column
+        if not expr and col.uncompiled_derivation:
+            msg = (
+                f"model {spec.table_name!r}, column {col.name!r}: candidates, joinVia and "
+                "structured expressions are not compiled; give the column an expression"
+            )
+            raise ValueError(msg)
+        projections.append(f"    {expr or col.name} AS {col.name}")
     select_body = ",\n".join(projections) if projections else "    *"
 
     base_source = spec.base_table or (
