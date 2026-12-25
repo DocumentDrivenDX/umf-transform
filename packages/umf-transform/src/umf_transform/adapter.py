@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -35,11 +36,22 @@ class OrderByEntry:
         return f"{self.column} {self.direction.upper()} NULLS {self.nulls.upper()}"
 
 
+_ORDER_COLUMN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _order_column(name: str, context: str) -> str:
+    if not _ORDER_COLUMN_RE.fullmatch(name):
+        raise ValueError(
+            f"{context}: column {name!r} must be a plain identifier (letters, digits, underscore)"
+        )
+    return name
+
+
 def _parse_order_entry(item: Any, context: str) -> OrderByEntry:
     if isinstance(item, str):
         if not item.strip():
             raise ValueError(f"{context}: empty column name")
-        return OrderByEntry(item.strip())
+        return OrderByEntry(_order_column(item.strip(), context))
     if not isinstance(item, Mapping):
         raise ValueError(f"{context}: entry must be a column name or an object")
     unknown = sorted(set(item) - {"column", "direction", "nulls"})
@@ -54,7 +66,7 @@ def _parse_order_entry(item: Any, context: str) -> OrderByEntry:
         raise ValueError(f"{context}: direction must be asc or desc, got {direction!r}")
     if nulls not in {"first", "last"}:
         raise ValueError(f"{context}: nulls must be first or last, got {nulls!r}")
-    return OrderByEntry(column.strip(), direction, nulls)
+    return OrderByEntry(_order_column(column.strip(), context), direction, nulls)
 
 
 def parse_order_by(raw: Any, *, context: str = "orderBy") -> tuple[OrderByEntry, ...]:
