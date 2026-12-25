@@ -14,8 +14,23 @@
 - A gold column whose derivation has only `candidates`, `joinVia` or an object-valued `expression` is refused instead of selecting a same-named column.
 - A column named `string` keeps its name on DuckDB.
 - `mostly` now applies in the default quality executor as it does on Spark; before, a declared `mostly` was ignored there and any unexpected value failed the check.
-- Allowed values and ranges of decimal, date and timestamp columns are compared in the column's type. A timestamp without a zone is read as UTC.
+- Allowed values and ranges of decimal columns are compared as decimals.
 - An unquoted date or date-time in a YAML document stays text, as in the YAML 1.2 core schema.
+
+### Gold columns take their declared type
+
+- Curated and gold projections in the SQL, dbt and LDP output cast each column to its declared type. A value that cannot be converted fails the run (on Spark this needs ANSI mode, the default since Spark 4). A fractional value in a column declared integer is converted to an integer: Spark truncates it, DuckDB rounds it.
+- A date or timestamp column with `castFormat` or `fallbackFormats` is parsed with those patterns, as in ingested models: a value that matches none of them becomes NULL. These patterns are for text input: remove them from a gold column whose upstream column is already a date or timestamp.
+- Not cast: a decimal without both `precision` and `scale`, a `time` column, and a field without `scalarType`.
+
+### Dependencies by module id
+
+- A dependency resolves by node id, then table name, then module id, so `{"module": "<module id>"}` works when the module id differs from its `output.tableName`. A module id shared by several documents is refused with the candidate tables. `baseTable` and `joins[].table` stay table names.
+- The committed run evaluates the suite of every document, including those with a custom `nodeId`. It creates no table-name view where another node or a raw input has that name, ignoring case. The view name is quoted, so a table name such as `my-customers` or `order` works with a custom `nodeId`.
+
+### Quality checks on dates and timestamps
+
+- Range and allowed-value checks compare native date and timestamp cells with the suite's string literals as dates and timestamps. A value without a time zone counts as UTC. A literal that cannot be parsed matches no cell. Suites keep their string literals.
 
 ### Merge ingestion: ordering and key checks
 

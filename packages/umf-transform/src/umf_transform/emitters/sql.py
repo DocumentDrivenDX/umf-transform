@@ -54,13 +54,19 @@ def _temporal_cast_sql(
     return f"CAST({parsed} AS DATE)" if scalar_type == "date" else parsed
 
 
+def _temporal_formats(col: ColumnTransform) -> list[str]:
+    if col.scalar_type not in {"date", "timestamp"}:
+        return []
+    return [fmt for fmt in (col.cast_format, *col.fallback_formats) if fmt]
+
+
 def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> str:
     """Build deterministic SQL cast expression for one column."""
     src = col.source_column or col.name
     if col.expression:
         return col.expression
-    formats = [fmt for fmt in (col.cast_format, *col.fallback_formats) if fmt]
-    if col.scalar_type in {"date", "timestamp"} and formats:
+    formats = _temporal_formats(col)
+    if formats:
         return _temporal_cast_sql(src, col.scalar_type, formats)
     target_type = sql_type_for(col)
     if source_kind in _TYPED_SOURCE_KINDS:
@@ -170,6 +176,17 @@ def _resolved_relation(ref: str, original: str, alias: str | None) -> str:
     return ref
 
 
+def _curated_cast_sql(col: ColumnTransform, expr: str) -> str:
+    """Cast *expr* to the declared type, or keep it where a cast would lose or change data."""
+    unsized_decimal = col.scalar_type == "decimal" and None in (col.precision, col.scale)
+    if not col.type_declared or col.scalar_type == "time" or unsized_decimal:
+        return expr
+    formats = _temporal_formats(col)
+    if formats:
+        return _temporal_cast_sql(expr, col.scalar_type, formats)
+    return f"CAST({expr} AS {sql_type_for(col)})"
+
+
 def render_curated_select_sql(
     spec: TableTransformSpec,
     *,
@@ -186,7 +203,7 @@ def render_curated_select_sql(
                 "structured expressions are not compiled; give the column an expression"
             )
             raise ValueError(msg)
-        projections.append(f"    {expr or col.name} AS {col.name}")
+        projections.append(f"    {_curated_cast_sql(col, expr or col.name)} AS {col.name}")
     select_body = ",\n".join(projections) if projections else "    *"
 
     base_source = spec.base_table or (

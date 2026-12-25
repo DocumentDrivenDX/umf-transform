@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Protocol, runtime_checkable
 
@@ -76,44 +76,36 @@ def _eval_not_null(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expec
     )
 
 
-def _in_utc(value: Any) -> Any:
-    """Return a datetime in UTC, reading one without a zone as UTC; others unchanged."""
-    if not isinstance(value, datetime):
-        return value
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    try:
-        return value.astimezone(UTC)
-    except OverflowError:
-        return value
+def _comparable(value: Any, cell_type: type) -> Any:
+    """Convert a cell or JSON literal for comparison with *cell_type* cells.
 
-
-def _as_row_type(expected: Any, value: Any) -> Any:
-    """Convert a JSON-loaded *expected* value to the type of the row *value*."""
-    if isinstance(value, Decimal) and isinstance(expected, float):
-        return Decimal(str(expected))
-    if not isinstance(value, date) or not isinstance(expected, str):
-        return _in_utc(expected)
+    Naive datetimes count as UTC. Aware ones get their fixed offset, since Python never treats
+    a time in a DST fold as equal to the same instant in another zone. A literal that cannot be
+    parsed is returned as is.
+    """
+    if issubclass(cell_type, Decimal) and isinstance(value, float):
+        return Decimal(str(value))
     try:
-        if not isinstance(value, datetime):
-            return date.fromisoformat(expected)
-        return _in_utc(datetime.fromisoformat(expected))
+        if issubclass(cell_type, datetime.datetime):
+            stamp = datetime.datetime.fromisoformat(value) if isinstance(value, str) else value
+            if isinstance(stamp, datetime.datetime):
+                offset = stamp.utcoffset() or datetime.timedelta()
+                return stamp.replace(tzinfo=datetime.timezone(offset))
+            return stamp
+        if issubclass(cell_type, datetime.date) and isinstance(value, str):
+            return datetime.date.fromisoformat(value)
     except ValueError:
-        return expected
+        return value
+    return value
 
 
 def _eval_in_set(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> ExpectationResult:
     col = str(exp.kwargs["column"])
     mostly = float(exp.kwargs.get("mostly", 1.0))
     value_set = exp.kwargs.get("value_set") or []
-    non_null = [_in_utc(row.get(col)) for row in rows if row.get(col) is not None]
-    allowed: dict[type, set[Any]] = {}
-    unexpected = 0
-    for val in non_null:
-        kind = type(val)
-        if kind not in allowed:
-            allowed[kind] = {_as_row_type(item, val) for item in value_set}
-        unexpected += val not in allowed[kind]
+    non_null = [row.get(col) for row in rows if row.get(col) is not None]
+    allowed = {kind: {_comparable(v, kind) for v in value_set} for kind in set(map(type, non_null))}
+    unexpected = sum(1 for v in non_null if _comparable(v, type(v)) not in allowed[type(v)])
     return ExpectationResult(
         expectation=exp,
         success=passes_threshold(len(non_null), unexpected, mostly),
@@ -149,12 +141,12 @@ def _eval_between(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expect
     max_val = exp.kwargs.get("max_value")
     strict_min = bool(exp.kwargs.get("strict_min", False))
     strict_max = bool(exp.kwargs.get("strict_max", False))
-    non_null = [_in_utc(row.get(col)) for row in rows if row.get(col) is not None]
+    non_null = [row.get(col) for row in rows if row.get(col) is not None]
     unexpected = 0
     for val in non_null:
+        cell, low, high = (_comparable(v, type(val)) for v in (val, min_val, max_val))
         try:
-            low, high = _as_row_type(min_val, val), _as_row_type(max_val, val)
-            if _out_of_bounds(val, low, high, strict_min, strict_max):
+            if _out_of_bounds(cell, low, high, strict_min, strict_max):
                 unexpected += 1
         except TypeError:
             unexpected += 1

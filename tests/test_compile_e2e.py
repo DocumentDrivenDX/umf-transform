@@ -376,7 +376,7 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
     assert "RANK() OVER (PARTITION BY customer_id ORDER BY _load_ts DESC NULLS LAST)" in cust_sql
 
     gold_sql = (out1 / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
-    assert "COALESCE(c.tier, 'standard') AS preferred_tier" in gold_sql
+    assert "CAST(COALESCE(c.tier, 'standard') AS STRING) AS preferred_tier" in gold_sql
     assert "LEFT JOIN ingested_orders AS o ON c.customer_id = o.customer_id" in gold_sql
     assert "GROUP BY c.customer_id, COALESCE(c.tier, 'standard')" in gold_sql
 
@@ -567,22 +567,33 @@ def test_repeated_spec_is_refused() -> None:
 
 def test_source_relation_named_as_a_model_is_refused(tmp_path: Path) -> None:
     docs: list[Any] = [_orders_doc(), _customers_doc()]
-    docs[1]["modules"][0]["extensions"]["umf.transform"]["nodeId"] = "Raw_Orders"
+    docs[1]["modules"][0]["extensions"]["umf.transform"]["nodeId"] = "raw_orders"
     for ordered in (docs, docs[::-1]):
         with pytest.raises(ValueError, match=r"commerce\.orders.*raw_orders.*commerce\.customers"):
             compile_documents(ordered, tmp_path / "out", project_name="commerce_pipe")
 
 
-def test_gold_source_relation_named_as_a_model_is_a_dependency(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("relation", "extra"),
+    [
+        ("ingested_orders", []),
+        ("Ingested_Orders", ["Ingested_Orders"]),
+        ("Gold_Customer_Order_Summary", ["Gold_Customer_Order_Summary"]),
+    ],
+)
+def test_gold_source_relation_is_a_model_only_under_its_exact_node_id(
+    tmp_path: Path, relation: str, extra: list[str]
+) -> None:
     gold: Any = _customer_order_summary_doc()
     settings = gold["modules"][0]["extensions"]["umf.transform"]
-    settings["source"] = {"kind": "delimited", "relation": "Ingested_Orders"}
+    settings["source"] = {"kind": "delimited", "relation": relation}
     docs = [_customers_doc(), _orders_doc(), gold]
     for ordered in (docs, docs[::-1]):
         manifest = compile_documents(ordered, tmp_path, project_name="commerce_pipe")
         nodes = {node["node_id"]: node for node in manifest["nodes"]}
         assert nodes["ingested_orders"]["role"] == "ingested"
         assert nodes["gold_customer_order_summary"]["depends_on"] == [
+            *extra,
             "ingested_customers",
             "ingested_orders",
         ]
@@ -617,14 +628,6 @@ def test_gold_without_a_base_table_selects_from_its_first_dependency(
         assert f"\nFROM {expected} AS c\n" in text
 
 
-def test_gold_source_relation_naming_itself_is_refused(tmp_path: Path) -> None:
-    gold: Any = _customer_order_summary_doc()
-    settings = gold["modules"][0]["extensions"]["umf.transform"]
-    settings["source"] = {"kind": "table", "relation": "Gold_Customer_Order_Summary"}
-    with pytest.raises(ValueError, match="no model can read itself"):
-        compile_documents([gold, _orders_doc(), _customers_doc()], tmp_path / "out")
-
-
 @pytest.mark.parametrize(
     "derivation",
     [
@@ -650,4 +653,62 @@ def test_uncompiled_gold_derivation_without_an_expression_is_refused(
     }
     compile_documents(docs, tmp_path, project_name="commerce_pipe")
     gold_sql = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
-    assert "COUNT(o.order_id) AS order_count" in gold_sql
+    assert "CAST(COUNT(o.order_id) AS BIGINT) AS order_count" in gold_sql
+
+
+def _cust_module_doc() -> dict[str, Any]:
+    text = json.dumps(_customers_doc()).replace('"module": "customers"', '"module": "cust"')
+    doc = json.loads(text)
+    doc["modules"][0]["id"] = "cust"
+    return doc
+
+
+def test_dependency_by_module_id(tmp_path: Path) -> None:
+    summary: Any = _customer_order_summary_doc()
+    summary_ext = summary["modules"][0]["extensions"]["umf.transform"]
+    summary_ext["dependencies"] = [{"module": "cust"}, {"module": "orders"}]
+    copy = {
+        "umf": "0.10.0",
+        "id": "commerce.customer_copy",
+        "modules": [
+            {
+                "id": "customer_copy",
+                "extensions": {
+                    "umf.transform": {"stage": "gold", "dependencies": [{"module": "cust"}]}
+                },
+                "elements": [{"id": "customer_id", "kind": "field", "scalarType": "string"}],
+            }
+        ],
+    }
+    manifest = compile_documents([summary, copy, _orders_doc(), _cust_module_doc()], tmp_path)
+
+    depends_on = {node["node_id"]: node["depends_on"] for node in manifest["nodes"]}
+    assert depends_on["gold_customer_order_summary"] == ["ingested_customers", "ingested_orders"]
+    assert depends_on["gold_customer_copy"] == ["ingested_customers"]
+    summary_sql = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
+    assert "-- Dependencies: customers, orders\n" in summary_sql
+    for path, relation in (
+        ("sql", "ingested_customers"),
+        ("dbt/models", "{{ ref('ingested_customers') }}"),
+        ("ldp/sql", "LIVE.ingested_customers"),
+    ):
+        text = (tmp_path / path / "gold_customer_copy.sql").read_text(encoding="utf-8")
+        assert f"FROM {relation} AS customers" in text
+
+
+def test_ambiguous_module_id_dependency_is_refused(tmp_path: Path) -> None:
+    other = _cust_module_doc()
+    other["modules"][0]["extensions"]["umf.transform"]["output"]["tableName"] = "customers_eu"
+    summary: Any = _customer_order_summary_doc()
+    summary_ext = summary["modules"][0]["extensions"]["umf.transform"]
+    summary_ext["dependencies"] = [{"module": "cust"}]
+    docs = [summary, _orders_doc(), _cust_module_doc(), other]
+    with pytest.raises(ValueError, match=r"'cust'.*customers, customers_eu"):
+        compile_documents(docs, tmp_path)
+
+
+def test_base_table_is_not_resolved_as_module_id(tmp_path: Path) -> None:
+    summary: Any = _customer_order_summary_doc()
+    summary["modules"][0]["extensions"]["umf.transform"]["baseTable"] = "cust"
+    with pytest.raises(ValueError, match="unknown upstream dependency 'cust'"):
+        compile_documents([summary, _orders_doc(), _cust_module_doc()], tmp_path)

@@ -232,9 +232,10 @@ def _execute_ingested_node(
     )
 
     sql_text = (root / f"sql/{node_id}.sql").read_text(encoding="utf-8")
+    view = ".".join(f"`{part.replace('`', '``')}`" for part in table_name.split("."))
     alias_sql = (
-        f"CREATE OR REPLACE VIEW {table_name} AS SELECT * FROM {node_id};"
-        if table_name.casefold() != node_id.casefold()
+        f"CREATE OR REPLACE VIEW {view} AS SELECT * FROM {node_id};"
+        if table_name.casefold() not in {name.casefold() for name in (*nodes_by_id, *raw_inputs)}
         else None
     )
     diagnostics: tuple[str, ...] = ()

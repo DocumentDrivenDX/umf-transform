@@ -7,16 +7,22 @@ from __future__ import annotations
 
 import ast
 import datetime
+import decimal
 import json
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 
 from umf_transform import cli
-from umf_transform.backbone import run_committed_artifacts, verify_manifest_digests
+from umf_transform.backbone import (
+    BackboneRunResult,
+    run_committed_artifacts,
+    verify_manifest_digests,
+)
 from umf_transform.compile import compile_documents
-from umf_transform.sql_runtime import adapt_sql_for_duckdb, split_sql_statements
+from umf_transform.sql_runtime import DuckDbEngine, adapt_sql_for_duckdb, split_sql_statements
 
 
 def _customers_doc() -> dict[str, object]:
@@ -556,17 +562,40 @@ def test_cli_compile_verify_and_validate_smoke(
 
 
 @pytest.mark.parametrize("mode", ["snapshot", "merge"])
-def test_node_id_differing_from_the_table_name_only_by_case_runs(tmp_path: Path, mode: str) -> None:
-    pytest.importorskip("duckdb")
+@pytest.mark.parametrize(
+    ("node_id", "table", "relation", "raw_name", "has_view"),
+    [
+        ("Customers", "customers", "raw_customers", "raw_customers", False),
+        ("crm", "customers", "customers", "customers", False),
+        ("crm", "customers", "Customers", "Customers", False),
+        ("crm", "customers", "raw_customers", "customers", False),
+        ("crm", "my-customers", "raw_customers", "raw_customers", True),
+        ("crm", "order", "raw_customers", "raw_customers", True),
+    ],
+)
+def test_custom_node_id_runs_beside_any_table_name(
+    tmp_path: Path,
+    mode: str,
+    node_id: str,
+    table: str,
+    relation: str,
+    raw_name: str,
+    has_view: bool,
+) -> None:
     doc: Any = _customers_doc()
     ext = doc["modules"][0]["extensions"]["umf.transform"]
-    ext["nodeId"] = "Customers"
+    ext["nodeId"] = node_id
+    ext["output"] = {"tableName": table}
+    ext["source"] = {"relation": relation}
     ext["ingestion"] = {"mode": mode}
     compile_documents([doc], tmp_path, project_name="commerce_pipe")
-    inputs = {"raw_customers": _raw_commerce_inputs()["raw_customers"]}
-    result = run_committed_artifacts(tmp_path, inputs)
+    rows = _raw_commerce_inputs()["raw_customers"]
+    engine = DuckDbEngine()
+    result = run_committed_artifacts(tmp_path, {raw_name: rows}, engine=engine)
     assert result.success
-    assert len(result.table_rows["Customers"]) == len(inputs["raw_customers"])
+    assert len(result.table_rows[node_id]) == len(rows)
+    if has_view:
+        assert engine.fetch_rows(table) == result.table_rows[node_id]
 
 
 def test_custom_node_id_keeps_its_quality_suite(tmp_path: Path) -> None:
@@ -706,3 +735,87 @@ def test_typed_columns_compare_with_typed_bounds(
     assert run_committed_artifacts(tmp_path, {"raw_customers": [{**row, "measure": good}]}).success
     with pytest.raises(ValueError, match=r"ingested quality check failed.*\(measure\)"):
         run_committed_artifacts(tmp_path, {"raw_customers": [{**row, "measure": bad}]})
+
+
+def test_date_bounds_and_allowed_values_gate_typed_dates(tmp_path: Path) -> None:
+    doc: Any = _customers_doc()
+    signup = next(e for e in doc["modules"][0]["elements"] if e["id"] == "signup_date")
+    signup["extensions"] = {"umf.transform": {"castFormat": "yyyy-MM-dd"}}
+    signup["facets"] = {"range": {"min": {"date": "2026-01-01"}}}
+    signup["allowedValues"] = [{"date": "2026-01-15"}]
+    compile_documents([doc], tmp_path)
+
+    def run(signup_date: str) -> BackboneRunResult:
+        row = {"customer_id": "C-1", "tier": "standard", "signup_date": signup_date}
+        return run_committed_artifacts(tmp_path, {"raw_customers": [row]})
+
+    rows = run("2026-01-15").table_rows["ingested_customers"]
+    assert rows[0]["signup_date"] == datetime.date(2026, 1, 15)
+    with pytest.raises(ValueError, match="ingested quality check failed"):
+        run("2025-12-31")
+
+
+def _parcels_doc(stage: str, table: str, fields: list[dict[str, object]]) -> dict[str, object]:
+    ext: dict[str, object] = {"stage": stage, "output": {"tableName": table}}
+    if stage == "gold":
+        ext["dependencies"] = [{"module": "parcels"}]
+    return {
+        "umf": "0.10.0",
+        "id": f"commerce.{table}",
+        "modules": [
+            {
+                "id": table,
+                "extensions": {"umf.transform": ext},
+                "elements": [{"kind": "field", **field} for field in fields],
+            }
+        ],
+    }
+
+
+def _derived(name: str, scalar_type: str | None, **transform: object) -> dict[str, object]:
+    declared = {} if scalar_type is None else {"scalarType": scalar_type}
+    return {"id": name, **declared, "extensions": {"umf.transform": transform}}
+
+
+def test_gold_columns_take_their_declared_type(tmp_path: Path) -> None:
+    ingested = _parcels_doc(
+        "ingested",
+        "parcels",
+        [
+            {"id": "weight", "scalarType": "string"},
+            {"id": "shipped", "scalarType": "string"},
+            {"id": "rate", "scalarType": "decimal", "facets": {"precision": 10, "scale": 4}},
+            {"id": "boxes", "scalarType": "integer"},
+        ],
+    )
+    gold = _parcels_doc(
+        "gold",
+        "parcel_facts",
+        [
+            _derived("grams", "integer", sourceColumn="weight"),
+            _derived("shipped_on", "date", sourceColumn="shipped"),
+            _derived("shipped_us", "date", expression="'01/15/2026'", castFormat="MM/dd/yyyy"),
+            _derived("rate", "decimal"),
+            _derived("rate_2", "decimal", sourceColumn="rate")
+            | {"facets": {"precision": 10, "scale": 2}},
+            _derived("pickup", "time", expression="CAST('08:30:00' AS TIME)"),
+            _derived("boxes", None),
+        ],
+    )
+    compile_documents([ingested, gold], tmp_path)
+    raw = {"weight": "1500", "shipped": "2026-01-15", "rate": "12.3456", "boxes": "3"}
+
+    result = run_committed_artifacts(tmp_path, {"raw_parcels": [raw]})
+    assert result.table_rows["gold_parcel_facts"] == [
+        {
+            "grams": 1500,
+            "shipped_on": datetime.date(2026, 1, 15),
+            "shipped_us": datetime.date(2026, 1, 15),
+            "rate": decimal.Decimal("12.3456"),
+            "rate_2": decimal.Decimal("12.35"),
+            "pickup": datetime.time(8, 30),
+            "boxes": 3,
+        }
+    ]
+    with pytest.raises(duckdb.ConversionException, match="heavy"):
+        run_committed_artifacts(tmp_path, {"raw_parcels": [raw | {"weight": "heavy"}]})

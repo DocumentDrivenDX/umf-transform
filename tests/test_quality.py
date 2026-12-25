@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -236,36 +236,48 @@ def test_mostly_tolerates_a_share_of_unexpected_values(
     assert not passes(1)
 
 
-_AWARE = datetime(2026, 1, 15, 8, tzinfo=UTC)
-_REPEATED = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/New_York"))
+_DAY = datetime.date(2026, 1, 15)
+_NAIVE = datetime.datetime(2026, 1, 15, 9)
+_AWARE = datetime.datetime(2026, 1, 15, 11, tzinfo=datetime.timezone(datetime.timedelta(hours=2)))
+_FOLD = datetime.datetime(2026, 11, 1, 1, 30, fold=1, tzinfo=ZoneInfo("America/New_York"))
 
 
 @pytest.mark.parametrize(
-    ("moments", "texts"),
+    ("cell", "literal", "later"),
     [
-        (
-            [_AWARE, _AWARE.replace(tzinfo=None)],
-            ["2026-01-15T08:00:00", "2026-01-15T10:00:00+02:00"],
-        ),
-        ([_REPEATED], ["2026-11-01T05:30:00Z"]),
-        ([_REPEATED.replace(fold=1)], ["2026-11-01T06:30:00Z"]),
-        (
-            [datetime.fromisoformat("9999-12-31T23:59:59-05:00")],
-            ["9999-12-31T23:59:59-05:00"],
-        ),
+        (_DAY, "2026-01-15", "2026-01-16"),
+        (_NAIVE, "2026-01-15T09:00:00", "2026-01-15T09:00:01"),
+        (_NAIVE, "2026-01-15T09:00:00Z", "2026-01-15T09:00:01Z"),
+        (_AWARE, "2026-01-15T09:00:00", "2026-01-15T09:00:01"),
+        (_AWARE, "2026-01-15T09:00:00Z", "2026-01-15T09:00:01Z"),
+        (_FOLD, "2026-11-01T06:30:00Z", "2026-11-01T06:30:01Z"),
     ],
 )
-def test_timestamps_compare_as_instants(moments: list[datetime], texts: list[str]) -> None:
-    rows = [{"v": moment} for moment in moments]
-    for text in texts:
-        checks = [
+def test_temporal_cells_match_string_literals(cell: Any, literal: str, later: str) -> None:
+    assert _unexpected("between", cell, min_value=literal, max_value=literal) == 0
+    assert _unexpected("between", cell, min_value=later) == 1
+    assert _unexpected("in_set", cell, value_set=["unparseable", literal]) == 0
+    assert _unexpected("in_set", cell, value_set=[later]) == 1
+
+
+@pytest.mark.parametrize("cell", [_DAY, _NAIVE, _AWARE])
+def test_unparseable_temporal_literal_leaves_cell_unexpected(cell: Any) -> None:
+    assert _unexpected("between", cell, min_value="unparseable") == 1
+    assert _unexpected("in_set", cell, value_set=["unparseable"]) == 1
+
+
+def _unexpected(check: str, cell: Any, **kwargs: Any) -> int:
+    suite = ExpectationSuite(
+        name="temporal",
+        document_id="commerce.customers",
+        record_name="Customer",
+        expectations=[
             Expectation(
-                "expect_column_values_to_be_in_set", kwargs={"column": "v", "value_set": [text]}
-            ),
-            Expectation(
-                "expect_column_values_to_be_between",
-                kwargs={"column": "v", "min_value": text, "max_value": text},
-            ),
-        ]
-        suite = ExpectationSuite("s", "d", "r", expectations=checks)
-        assert TabularQualityExecutor().evaluate(suite, rows).passed
+                expectation_type=f"expect_column_values_to_be_{check}",
+                kwargs={"column": "signup", **kwargs},
+            )
+        ],
+    )
+    result = TabularQualityExecutor().evaluate(suite, [{"signup": cell}, {"signup": None}])
+    assert result.results[0].evaluated_count == 1
+    return result.results[0].unexpected_count

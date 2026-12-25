@@ -90,6 +90,7 @@ class ColumnTransform:
     length: int | None = None
     nullable: bool = True
     uncompiled_derivation: bool = False
+    type_declared: bool = True
 
 
 _JOIN_TYPES = frozenset({"INNER", "LEFT", "RIGHT", "FULL", "CROSS"})
@@ -302,6 +303,7 @@ def _parse_columns(
                 length=length,
                 nullable=is_field_nullable(field_elem, context=context),
                 uncompiled_derivation=uncompiled,
+                type_declared=bool(field_elem.get("scalarType")),
             )
         )
     return tuple(parsed)
@@ -504,27 +506,44 @@ def _reject_shared_names(specs: Sequence[TableTransformSpec]) -> None:
                 raise ValueError(msg)
 
 
+def _name_module_dependencies(specs: Sequence[TableTransformSpec]) -> None:
+    """Replace dependencies that match only a module id with that module's table name."""
+    known = {name for spec in specs for name in (spec.node_id, spec.table_name)}
+    specs_by_module: dict[str, list[TableTransformSpec]] = {}
+    for spec in specs:
+        specs_by_module.setdefault(spec.module_id, []).append(spec)
+
+    for spec in specs:
+        table_refs = {spec.base_table, *(join.table for join in spec.joins)}
+        names: list[str] = []
+        for dep in spec.dependencies:
+            owners = specs_by_module.get(dep, [])
+            if dep in known or dep in table_refs or not owners:
+                names.append(dep)
+                continue
+            if len(owners) > 1:
+                msg = (
+                    f"ambiguous module dependency {dep!r} referenced by {spec.node_id!r}; "
+                    f"candidate tables: {', '.join(sorted(owner.table_name for owner in owners))}"
+                )
+                raise ValueError(msg)
+            names.append(owners[0].table_name)
+        spec.dependencies = tuple(dict.fromkeys(names))
+
+
 def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
     """Build and cycle-check a :class:`LogicalPlan` from parsed table specs."""
     _reject_shared_names(specs)
     plan = LogicalPlan()
     by_node = {spec.node_id: spec for spec in specs}
     by_table = {spec.table_name: spec for spec in specs}
-    models = {spec.node_id.casefold(): spec for spec in specs if spec.role != NodeRole.SOURCE}
 
     for spec in specs:
         deps: set[str] = set()
         if spec.source is not None:
             relation = spec.source.relation
-            model = models.get(relation.casefold())
-            if model is not None and (spec.role == NodeRole.INGESTED or model is spec):
-                msg = (
-                    f"document {spec.document_id!r}: source relation {relation!r} is the "
-                    f"nodeId of document {model.document_id!r} (compared without case); "
-                    "an ingested source must be a raw relation and no model can read itself"
-                )
-                raise ValueError(msg)
-            if model is None:
+            model = by_node.get(relation)
+            if model is None or model.role == NodeRole.SOURCE:
                 plan.add(
                     PlanNode(
                         node_id=relation,
@@ -533,7 +552,14 @@ def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
                         external=spec.source.external,
                     )
                 )
-            deps.add(relation if model is None else model.node_id)
+            elif spec.role == NodeRole.INGESTED:
+                msg = (
+                    f"document {spec.document_id!r}: source relation {relation!r} is the "
+                    f"nodeId of document {model.document_id!r}; "
+                    "an ingested source must be a raw relation"
+                )
+                raise ValueError(msg)
+            deps.add(relation)
 
         for dep in spec.dependencies:
             deps.add(_resolve_dependency(dep, spec.node_id, by_node, by_table))
@@ -561,6 +587,7 @@ def parse_documents(
 ) -> tuple[list[TableTransformSpec], LogicalPlan]:
     """Parse canonical UMF 0.10.0 documents and return specs + validated plan."""
     specs = [parse_transform_document(doc) for doc in documents]
+    _name_module_dependencies(specs)
     plan = build_logical_plan(specs)
     return specs, plan
 
