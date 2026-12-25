@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any, Protocol, runtime_checkable
 
 from umf_quality.models import (
@@ -74,12 +76,35 @@ def _eval_not_null(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expec
     )
 
 
+def _as_row_type(expected: Any, value: Any) -> Any:
+    """Convert a JSON-loaded *expected* value to the type of the row *value*."""
+    if isinstance(value, Decimal) and isinstance(expected, float):
+        return Decimal(str(expected))
+    if not isinstance(value, date) or not isinstance(expected, str):
+        return expected
+    try:
+        if not isinstance(value, datetime):
+            return date.fromisoformat(expected)
+        moment = datetime.fromisoformat(expected)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return moment if value.tzinfo else moment.astimezone(UTC).replace(tzinfo=None)
+    except (ValueError, OverflowError):
+        return expected
+
+
 def _eval_in_set(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> ExpectationResult:
     col = str(exp.kwargs["column"])
     mostly = float(exp.kwargs.get("mostly", 1.0))
-    allowed = set(exp.kwargs.get("value_set") or [])
+    value_set = exp.kwargs.get("value_set") or []
     non_null = [row.get(col) for row in rows if row.get(col) is not None]
-    unexpected = sum(1 for v in non_null if v not in allowed)
+    allowed: dict[tuple[type, bool], set[Any]] = {}
+    unexpected = 0
+    for val in non_null:
+        kind = (type(val), getattr(val, "tzinfo", None) is None)
+        if kind not in allowed:
+            allowed[kind] = {_as_row_type(item, val) for item in value_set}
+        unexpected += val not in allowed[kind]
     return ExpectationResult(
         expectation=exp,
         success=passes_threshold(len(non_null), unexpected, mostly),
@@ -119,7 +144,8 @@ def _eval_between(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expect
     unexpected = 0
     for val in non_null:
         try:
-            if _out_of_bounds(val, min_val, max_val, strict_min, strict_max):
+            low, high = _as_row_type(min_val, val), _as_row_type(max_val, val)
+            if _out_of_bounds(val, low, high, strict_min, strict_max):
                 unexpected += 1
         except TypeError:
             unexpected += 1

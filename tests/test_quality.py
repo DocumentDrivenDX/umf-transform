@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -232,3 +233,20 @@ def test_mostly_tolerates_a_share_of_unexpected_values(
     assert passes(1, mostly=0.9)
     assert not passes(3, mostly=0.9)
     assert not passes(1)
+
+
+def test_timestamps_compare_in_utc_whichever_side_has_a_zone() -> None:
+    aware = datetime(2026, 1, 15, 8, tzinfo=UTC)
+    rows = [{"v": aware}, {"v": aware.replace(tzinfo=None)}]
+    for text in ("2026-01-15T08:00:00", "2026-01-15T10:00:00+02:00"):
+        checks = [
+            Expectation(
+                "expect_column_values_to_be_in_set", kwargs={"column": "v", "value_set": [text]}
+            ),
+            Expectation(
+                "expect_column_values_to_be_between",
+                kwargs={"column": "v", "min_value": text, "max_value": text},
+            ),
+        ]
+        suite = ExpectationSuite("s", "d", "r", expectations=checks)
+        assert TabularQualityExecutor().evaluate(suite, rows).passed

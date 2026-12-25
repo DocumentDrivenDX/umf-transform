@@ -670,3 +670,45 @@ def test_decimal_inputs_load_exactly() -> None:
 def test_decimal_inputs_beyond_duckdb_decimal_load_as_text(text: str) -> None:
     pytest.importorskip("duckdb")
     assert _through_duckdb([Decimal(text), Decimal("1.5")]) == [text, "1.5"]
+
+
+def _at_least(literal: dict[str, str]) -> dict[str, object]:
+    return {"facets": {"range": {"min": literal, "minInclusive": True}}}
+
+
+@pytest.mark.parametrize(
+    ("settings", "good", "bad"),
+    [
+        (
+            {
+                "scalarType": "decimal",
+                "facets": {"precision": 10, "scale": 2},
+                "allowedValues": [{"decimalToken": "1.10"}],
+            },
+            "1.10",
+            "1.20",
+        ),
+        ({"scalarType": "date", **_at_least({"date": "2026-01-15"})}, "2026-01-15", "2026-01-14"),
+        (
+            {"scalarType": "date", "allowedValues": [{"date": "2026-01-15"}]},
+            "2026-01-15",
+            "2026-01-16",
+        ),
+        (
+            {"scalarType": "timestamp", **_at_least({"timestamp": "2026-01-15T08:00:00Z"})},
+            "2026-01-15 08:00:00",
+            "2026-01-15 07:59:59",
+        ),
+    ],
+)
+def test_typed_columns_compare_with_typed_bounds(
+    tmp_path: Path, settings: dict[str, object], good: str, bad: str
+) -> None:
+    pytest.importorskip("duckdb")
+    compile_documents(
+        [_rename_tier(_customers_doc(), "measure", **settings)], tmp_path, project_name="p"
+    )
+    row = {"customer_id": "C-1", "signup_date": "2026-01-15"}
+    assert run_committed_artifacts(tmp_path, {"raw_customers": [{**row, "measure": good}]}).success
+    with pytest.raises(ValueError, match=r"ingested quality check failed.*\(measure\)"):
+        run_committed_artifacts(tmp_path, {"raw_customers": [{**row, "measure": bad}]})

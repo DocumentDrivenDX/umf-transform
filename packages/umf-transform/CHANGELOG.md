@@ -15,6 +15,7 @@
 - A column named `string` keeps its name on DuckDB.
 - `Decimal` input rows load into DuckDB as an exact `DECIMAL`, or as text when they need more than 38 digits, instead of `DOUBLE`.
 - `mostly` now applies in the default quality executor as it does on Spark; before, a declared `mostly` was ignored there and any unexpected value failed the check.
+- Allowed values and ranges of decimal, date and timestamp columns are compared in the column's type. A timestamp without a zone is read as UTC.
 
 ### Merge ingestion: ordering and key checks
 
