@@ -25,7 +25,7 @@ from umf_transform.schema_facts import (
     column_tests,
     primary_key_columns,
 )
-from umf_transform.sql_identifiers import check_identifier, quote_spark
+from umf_transform.sql_identifiers import check_identifier, quote_spark, quote_spark_qualified
 
 _PLAIN_YAML = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .-]*")
 
@@ -184,7 +184,7 @@ def _render_model_sql(
             return f"{{{{ ref({_jinja_literal(dep)}) }}}}"
         if dep in by_table:
             return f"{{{{ ref({_jinja_literal(by_table[dep].node_id)}) }}}}"
-        return quote_spark(dep)
+        return quote_spark_qualified(dep)
 
     return config_header + render_curated_select_sql(spec, relation_resolver=resolve_ref) + "\n"
 

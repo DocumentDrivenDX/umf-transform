@@ -15,10 +15,25 @@ import yaml
 from umf_transform.backbone import run_committed_artifacts
 from umf_transform.compile import compile_documents
 from umf_transform.conformance import SparkSqlEngine
-from umf_transform.sql_identifiers import check_identifier, quote_ansi, quote_spark
-from umf_transform.sql_runtime import adapt_sql_for_duckdb
+from umf_transform.sql_identifiers import (
+    check_identifier,
+    quote_ansi,
+    quote_spark,
+    quote_spark_qualified,
+    spark_string_literal,
+)
+from umf_transform.sql_runtime import adapt_sql_for_duckdb, split_sql_statements
 
-ODD = ["order-id", "order date", "Order", "select", 'say"hi', "tick`er"]
+PLAIN_ODD = [
+    "order date",
+    "Order",
+    "select",
+    'say"hi',
+    "back\\slash",
+    "back\\'quote",
+    "line\nbreak",
+]
+ODD = ["order-id", *PLAIN_ODD, "tick`er"]
 
 
 def _field(element_id: str, name: str, scalar: str = "string") -> dict[str, Any]:
@@ -106,6 +121,9 @@ def _row(order_id: str, order: str) -> dict[str, Any]:
         "Order": order,
         "select": f"s{order_id}",
         'say"hi': f"h{order_id}",
+        "back\\slash": f"b{order_id}",
+        "back\\'quote": f"q{order_id}",
+        "line\nbreak": f"l{order_id}",
         "tick`er": f"t{order_id}",
     }
 
@@ -135,7 +153,7 @@ def test_spark_sql_quotes_every_identifier(compiled: Path) -> None:
     sql = _text(compiled, "sql/ingested_orders.sql")
     assert "CREATE OR REPLACE TABLE `ingested_orders` AS" in sql
     assert "TRY_CAST(`order-id` AS BIGINT) AS `order-id`" in sql
-    for name in ["order date", "Order", "select", 'say"hi']:
+    for name in PLAIN_ODD:
         assert f"TRY_CAST(`{name}` AS STRING) AS `{name}`" in sql
     assert "TRY_CAST(`tick``er` AS STRING) AS `tick``er`" in sql
     assert "FROM `raw orders`" in sql
@@ -192,6 +210,7 @@ def test_committed_artifacts_run_on_duckdb(compiled: Path) -> None:
     ]
 
 
+@pytest.mark.apache_spark
 def test_committed_artifacts_run_on_spark(compiled: Path, spark_session: Any) -> None:
     manifest = json.loads(_text(compiled, "manifest.json"))
     for node in manifest["nodes"]:
@@ -234,3 +253,96 @@ def test_compile_accepts_a_63_byte_multibyte_name(tmp_path: Path) -> None:
     assert f"AS `{name}`" in _text(tmp_path / "c", "sql/ingested_orders.sql")
     result = run_committed_artifacts(tmp_path / "c", {"raw_orders": [{"order_id": "1", name: "v"}]})
     assert result.table_rows["ingested_orders"][0][name] == "v"
+
+
+def test_hostile_node_id_and_key_stay_out_of_string_literals(tmp_path: Path) -> None:
+    pytest.importorskip("duckdb")
+    key = "back\\'quote"
+    doc = _module(
+        "items",
+        [key, "label"],
+        {
+            "stage": "ingested",
+            "output": {"tableName": "it\\'s"},
+            "source": {"kind": "delimited", "relation": "raw_items"},
+            "ingestion": {"mode": "merge"},
+        },
+        key=key,
+    )
+    out = tmp_path / "c"
+    compile_documents([doc], out, project_name="p")
+    sql = _text(out, "sql/ingested_it\\'s.sql")
+    assert "CREATE OR REPLACE TABLE `ingested_it\\'s` AS" in sql
+    assert f"PARTITION BY {quote_spark(key)})" in sql
+    messages = [line for line in sql.splitlines() if "raise_error(" in line]
+    assert len(messages) == 2
+    for line in messages:
+        literal = line.split("raise_error(", 1)[1]
+        assert "\\" not in literal
+        assert literal.count("'") == 2
+    assert "raise_error('ingested_it<U+005C><U+0027>s: NULL or empty primary key" in sql
+    assert "(back<U+005C><U+0027>quote)')" in sql
+    rows = [{key: "1", "label": "a"}, {key: "1", "label": "b"}]
+    with pytest.raises(Exception, match="ingested_it<U\\+005C><U\\+0027>s: duplicate key"):
+        run_committed_artifacts(out, {"raw_items": rows})
+
+
+def test_spark_string_literal_escapes_backslash_then_quote() -> None:
+    assert spark_string_literal("a\\'b") == "'a\\\\\\'b'"
+    assert spark_string_literal("^\\d+$") == "'^\\\\d+$'"
+
+
+def test_qualified_relation_quotes_each_part() -> None:
+    assert quote_spark_qualified("main.raw.orders") == "`main`.`raw`.`orders`"
+    assert quote_spark_qualified("main.`Odd.Name`") == "`main`.`Odd.Name`"
+    assert quote_spark_qualified("raw orders") == "`raw orders`"
+    assert quote_spark_qualified("a." + "é" * 31 + "x") == "`a`.`" + "é" * 31 + "x`"
+    for bad, reason in (
+        ("main..orders", "is empty"),
+        ("`main", "unterminated"),
+        ("a." + "é" * 32, "64"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            quote_spark_qualified(bad)
+
+
+def _dotted_documents() -> list[dict[str, Any]]:
+    return [
+        _module(
+            "orders",
+            ["order-id", "select"],
+            {
+                "stage": "ingested",
+                "output": {"tableName": "orders"},
+                "source": {"kind": "delimited", "relation": "memory.raw.orders"},
+            },
+            scalars={"order-id": "integer"},
+        )
+    ]
+
+
+def test_dotted_relation_is_quoted_per_part_in_every_target(tmp_path: Path) -> None:
+    out = tmp_path / "c"
+    compile_documents(_dotted_documents(), out, project_name="p")
+    assert "FROM `memory`.`raw`.`orders`" in _text(out, "sql/ingested_orders.sql")
+    assert "FROM LIVE.`memory`.`raw`.`orders`" in _text(out, "ldp/sql/ingested_orders.sql")
+    assert "{{ source('raw', 'memory.raw.orders') }}" in _text(
+        out, "dbt/models/ingested_orders.sql"
+    )
+
+
+def test_dotted_relation_runs_on_duckdb(tmp_path: Path) -> None:
+    duckdb = pytest.importorskip("duckdb")
+    out = tmp_path / "c"
+    compile_documents(_dotted_documents(), out, project_name="p")
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE SCHEMA raw")
+    conn.execute(
+        'CREATE TABLE raw.orders ("order-id" VARCHAR, "select" VARCHAR,'
+        " meta_source_checksum VARCHAR, meta_source_offset BIGINT,"
+        " meta_snapshot_dt TIMESTAMP, meta_load_dt TIMESTAMP)"
+    )
+    conn.execute("INSERT INTO raw.orders VALUES ('7', 's', NULL, NULL, NULL, NULL)")
+    for stmt in split_sql_statements(_text(out, "sql/ingested_orders.sql")):
+        conn.execute(adapt_sql_for_duckdb(stmt))
+    assert conn.execute('SELECT "order-id", "select" FROM ingested_orders').fetchall() == [(7, "s")]

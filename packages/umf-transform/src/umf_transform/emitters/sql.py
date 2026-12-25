@@ -8,6 +8,7 @@ from umf_transform.adapter import ColumnTransform, TableTransformSpec
 from umf_transform.ir import LogicalPlan, NodeRole
 from umf_transform.provenance import PROVENANCE_COLUMNS
 from umf_transform.sql_identifiers import quote_spark as q
+from umf_transform.sql_identifiers import quote_spark_qualified as qq
 
 _SQL_SCALAR_TYPE = {
     "string": "STRING",
@@ -29,8 +30,18 @@ def _comment_text(text: str) -> str:
     return text.replace("\r", "\\r").replace("\n", "\\n")
 
 
-def _string_literal(text: str) -> str:
-    return text.replace("'", "''")
+_MESSAGE_SAFE = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.,:;()[]{}<>=+*/!?@#$%&| "
+)
+
+
+def _message_text(text: str) -> str:
+    """Spell *text* for a SQL string literal that Spark and DuckDB read alike.
+
+    Spark reads a backslash in a literal as an escape and DuckDB does not, so any
+    character outside a plain set is written as ``<U+XXXX>``.
+    """
+    return "".join(c if c in _MESSAGE_SAFE else f"<U+{ord(c):04X}>" for c in text)
 
 
 def sql_type_for(col: ColumnTransform) -> str:
@@ -134,8 +145,8 @@ def _render_merge_select(spec: TableTransformSpec, select_body: str, from_relati
     else:
         rank = "1"
         ties = f"COUNT(*) OVER (PARTITION BY {pk_cols})"
-    node = _string_literal(spec.node_id)
-    pk_text = _string_literal(", ".join(pk))
+    node = _message_text(spec.node_id)
+    pk_text = _message_text(", ".join(pk))
     return (
         "WITH typed AS (\n"
         "    SELECT\n"
@@ -178,7 +189,7 @@ def _survivorship_expr_map(spec: TableTransformSpec) -> dict[str, str]:
 def _resolved_relation(ref: str, original: str, alias: str | None) -> str:
     if alias:
         return f"{ref} AS {q(alias)}"
-    if ref != q(original):
+    if ref != qq(original):
         # Keep qualifiers in 'on'/expressions usable after a physical-name rewrite.
         return f"{ref} AS {q(original)}"
     return ref
@@ -236,7 +247,7 @@ def render_curated_select_sql(
 def emit_ingested_sql(spec: TableTransformSpec, *, source_expr: str | None = None) -> str:
     """Emit a standalone committed SQL script for an ingested model."""
     relation = spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
-    from_rel = source_expr or q(relation)
+    from_rel = source_expr or qq(relation)
     select_sql = render_ingested_select_sql(spec, from_relation=from_rel)
     return (
         f"-- Model: {_comment_text(spec.node_id)}\n"
@@ -253,7 +264,7 @@ def emit_curated_sql(
     relation_resolver: Callable[[str], str] | None = None,
 ) -> str:
     """Emit a standalone committed SQL script for a curated/gold model."""
-    resolver = relation_resolver or q
+    resolver = relation_resolver or qq
     select_sql = render_curated_select_sql(spec, relation_resolver=resolver)
     deps_comment = ", ".join(spec.dependencies) if spec.dependencies else "none"
     return (
@@ -277,7 +288,9 @@ def emit_sql_for_spec(
         return emit_ingested_sql(spec)
     return emit_curated_sql(
         spec,
-        relation_resolver=lambda dep: q(dep if dep in specs_by_node else by_table.get(dep, dep)),
+        relation_resolver=lambda dep: (
+            q(dep) if dep in specs_by_node else q(by_table[dep]) if dep in by_table else qq(dep)
+        ),
     )
 
 

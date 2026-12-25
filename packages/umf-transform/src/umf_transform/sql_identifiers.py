@@ -39,10 +39,58 @@ def quote_spark(name: str, *, context: str = "identifier", limit_bytes: bool = T
     return "`" + name.replace("`", "``") + "`"
 
 
+def split_qualified(name: str, *, context: str = "relation") -> list[str]:
+    """Split a possibly qualified relation name such as ``catalog.schema.table``.
+
+    Parts are separated by dots. A part written in backticks (embedded backtick
+    doubled) may itself contain dots, so ``main.`Odd.Name``` names a table
+    ``Odd.Name`` in schema ``main``. Each part is checked separately.
+    """
+    parts: list[str] = []
+    idx, length = 0, len(name)
+    while True:
+        if idx < length and name[idx] == "`":
+            end, chars = idx + 1, []
+            while end < length and not (name[end] == "`" and name[end + 1 : end + 2] != "`"):
+                chars.append(name[end])
+                end += 2 if name[end] == "`" else 1
+            if end >= length:
+                raise ValueError(f"{context}: unterminated backtick in {name!r}")
+            part, idx = "".join(chars), end + 1
+            if idx < length and name[idx] != ".":
+                raise ValueError(f"{context}: text after a quoted part in {name!r}")
+        else:
+            dot = name.find(".", idx)
+            dot = length if dot == -1 else dot
+            part, idx = name[idx:dot], dot
+        parts.append(check_identifier(part, context=f"{context} {name!r}"))
+        if idx >= length:
+            return parts
+        idx += 1
+
+
+def quote_spark_qualified(name: str, *, context: str = "relation") -> str:
+    """Quote each part of a possibly qualified relation name for Spark SQL."""
+    return ".".join(quote_spark(part) for part in split_qualified(name, context=context))
+
+
+def spark_string_literal(text: str) -> str:
+    """Render *text* as a Spark SQL string literal; Spark reads backslash as an escape."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
 def quote_ansi(name: str, *, context: str = "identifier", limit_bytes: bool = True) -> str:
     """Quote *name* for PostgreSQL and DuckDB: double quotes, embedded quote doubled."""
     check_identifier(name, context=context, limit_bytes=limit_bytes)
     return '"' + name.replace('"', '""') + '"'
 
 
-__all__ = ["MAX_IDENTIFIER_BYTES", "check_identifier", "quote_ansi", "quote_spark"]
+__all__ = [
+    "MAX_IDENTIFIER_BYTES",
+    "check_identifier",
+    "quote_ansi",
+    "quote_spark",
+    "quote_spark_qualified",
+    "spark_string_literal",
+    "split_qualified",
+]
