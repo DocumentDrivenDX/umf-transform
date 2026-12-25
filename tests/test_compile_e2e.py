@@ -569,6 +569,63 @@ def test_gold_source_relation_named_as_a_model_is_a_dependency(tmp_path: Path) -
 
 
 @pytest.mark.parametrize(
+    ("relation", "node_id", "dbt_ref"),
+    [
+        ("Ingested_Orders", "ingested_orders", "ref('ingested_orders')"),
+        ("orders", "ingested_orders", "ref('ingested_orders')"),
+        ("landing.order_totals", None, "source('raw', 'landing.order_totals')"),
+        ("customer_order_summary", None, "source('raw', 'customer_order_summary')"),
+    ],
+)
+def test_gold_reads_its_source_relation_without_another_base(
+    tmp_path: Path, relation: str, node_id: str | None, dbt_ref: str
+) -> None:
+    gold: Any = _customer_order_summary_doc()
+    module = gold["modules"][0]
+    module["extensions"]["umf.transform"] = {
+        "stage": "gold",
+        "output": {"tableName": "customer_order_summary"},
+        "source": {"kind": "table", "relation": relation},
+    }
+    for element in module["elements"]:
+        element["extensions"] = {}
+    manifest = compile_documents([gold, _orders_doc()], tmp_path, project_name="commerce_pipe")
+
+    target = node_id or relation
+    nodes = {node["node_id"]: node for node in manifest["nodes"]}
+    assert nodes["gold_customer_order_summary"]["depends_on"] == [target]
+    for folder, expected in (
+        ("sql", target),
+        ("dbt/models", f"{{{{ {dbt_ref} }}}}"),
+        ("ldp/sql", f"LIVE.{target}"),
+    ):
+        text = (tmp_path / folder / "gold_customer_order_summary.sql").read_text(encoding="utf-8")
+        alias = relation.rsplit(".", 1)[-1]
+        assert text.split("\nFROM ")[1].strip().removesuffix(";") in {
+            expected,
+            f"{expected} AS {alias}",
+        }
+
+
+def test_gold_joins_onto_its_source_relation(tmp_path: Path) -> None:
+    gold: Any = _customer_order_summary_doc()
+    settings = gold["modules"][0]["extensions"]["umf.transform"]
+    del settings["baseTable"], settings["dependencies"]
+    settings["source"] = {"kind": "table", "relation": "customers"}
+    compile_documents([gold, _orders_doc(), _customers_doc()], tmp_path)
+    text = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
+    assert "FROM ingested_customers AS c\nLEFT JOIN ingested_orders AS o" in text
+
+
+def test_gold_source_relation_naming_itself_is_refused(tmp_path: Path) -> None:
+    gold: Any = _customer_order_summary_doc()
+    settings = gold["modules"][0]["extensions"]["umf.transform"]
+    settings["source"] = {"kind": "table", "relation": "Gold_Customer_Order_Summary"}
+    with pytest.raises(ValueError, match="no model can read itself"):
+        compile_documents([gold, _orders_doc(), _customers_doc()], tmp_path / "out")
+
+
+@pytest.mark.parametrize(
     "derivation",
     [
         {"candidates": [{"sourceRef": {"module": "orders", "element": "order_id"}}]},

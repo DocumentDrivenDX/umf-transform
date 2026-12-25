@@ -556,6 +556,20 @@ def test_cli_compile_verify_and_validate_smoke(
     assert cli.main(["verify", str(out_dir)]) == 1
 
 
+@pytest.mark.parametrize("mode", ["snapshot", "merge"])
+def test_node_id_differing_from_the_table_name_only_by_case_runs(tmp_path: Path, mode: str) -> None:
+    pytest.importorskip("duckdb")
+    doc: Any = _customers_doc()
+    ext = doc["modules"][0]["extensions"]["umf.transform"]
+    ext["nodeId"] = "Customers"
+    ext["ingestion"] = {"mode": mode}
+    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+    inputs = {"raw_customers": _raw_commerce_inputs()["raw_customers"]}
+    result = run_committed_artifacts(tmp_path, inputs)
+    assert result.success
+    assert len(result.table_rows["Customers"]) == len(inputs["raw_customers"])
+
+
 def test_custom_node_id_keeps_its_quality_suite(tmp_path: Path) -> None:
     pytest.importorskip("duckdb")
     doc: Any = _customers_doc()
