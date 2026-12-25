@@ -378,7 +378,7 @@ def run_committed_artifacts(
 
     raw_types = _raw_input_types(nodes_by_id, raw_inputs)
     for rel_name, rows in raw_inputs.items():
-        active_engine.register_rows(rel_name, with_provenance(rows), raw_types.get(rel_name, {}))
+        active_engine.register_rows(rel_name, with_provenance(rows), raw_types.get(rel_name))
 
     reports: list[StageExecutionReport] = []
     table_rows: dict[str, list[dict[str, Any]]] = {}

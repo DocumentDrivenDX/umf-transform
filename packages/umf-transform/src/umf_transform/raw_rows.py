@@ -49,17 +49,21 @@ def _double(value: Any) -> float:
 
 
 def _boolean(value: Any) -> bool:
-    return {0: False, 1: True, "false": False, "true": True}[
-        value.lower() if isinstance(value, str) else value
-    ]
+    if not isinstance(value, str):
+        return {0: False, 1: True}[value]
+    text = value.lower()
+    if text in {"true", "t", "yes", "y", "1"}:
+        return True
+    if text in {"false", "f", "no", "n", "0"}:
+        return False
+    raise ValueError(value)
 
 
 def _date(value: Any) -> datetime.date:
-    if isinstance(value, datetime.datetime):
-        if value.time() != datetime.time():
-            raise ValueError(value)
-        return value.date()
-    return value if isinstance(value, datetime.date) else datetime.date.fromisoformat(value)
+    stamp = _timestamp(value)
+    if stamp.time() != datetime.time():
+        raise ValueError(value)
+    return stamp.date()
 
 
 def _timestamp(value: Any) -> datetime.datetime:
@@ -96,8 +100,8 @@ def _convert_column(label: str, sql_type: str, values: Sequence[Any]) -> list[An
     convert = _converter(sql_type)
     cells: list[Any] = []
     for value in values:
-        plain = naive_utc(value) if isinstance(value, datetime.datetime) else value
         try:
+            plain = naive_utc(value) if isinstance(value, datetime.datetime) else value
             cells.append(None if value is None else convert(plain))
         except (ArithmeticError, LookupError, TypeError, ValueError) as exc:
             msg = f"{label} is {sql_type} and cannot hold {value!r}"
@@ -155,9 +159,11 @@ def typed_rows(
     for column in dict.fromkeys(str(key) for row in rows for key in row):
         label = f"raw table {table_name!r}: column {column!r}"
         values = [row.get(column) for row in rows]
-        types[column] = known.get(column.casefold()) or (
-            "STRING" if declared is None else _inferred_type(label, values)
-        )
+        types[column] = known.get(column.casefold(), "STRING")
+        if declared is not None and column.casefold() not in known:
+            types[column] = _inferred_type(label, values)
+            if types[column] == "STRING":
+                values = [None if value is None else str(value) for value in values]
         cells.append(_convert_column(label, types[column], values))
     return types, list(zip(*cells, strict=True))
 

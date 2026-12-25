@@ -28,6 +28,8 @@ _SQL_SCALAR_TYPE = {
 
 _TYPED_SOURCE_KINDS = {"parquet", "delta", "table"}
 
+_IDENTIFIER = r'"(?:[^"]|"")+"|`(?:[^`]|``)+`|[\w$]+'
+
 
 def sql_type_for(col: ColumnTransform) -> str:
     """Map a :class:`ColumnTransform` scalar type and facets to target SQL type."""
@@ -79,15 +81,22 @@ def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> 
     return f"TRY_CAST({src} AS {target_type})"
 
 
+def _name_parts(reference: str) -> list[str]:
+    """Unquoted parts of a dotted SQL name; empty if *reference* is anything else."""
+    if not re.fullmatch(rf"\s*(?:{_IDENTIFIER})(?:\s*\.\s*(?:{_IDENTIFIER}))*\s*", reference):
+        return []
+    return [
+        part[1:-1].replace(part[0] * 2, part[0]) if part[0] in '"`' else part
+        for part in re.findall(_IDENTIFIER, reference)
+    ]
+
+
 def _raw_column_name(col: ColumnTransform, relation: str) -> str | None:
-    match = re.fullmatch(
-        rf'(?:{re.escape(relation)}\.)?(?:"((?:[^"]|"")+)"|([\w$]+))',
-        col.source_column or col.name,
-        re.IGNORECASE,
-    )
-    if match is None:
+    *qualifier, name = _name_parts(col.source_column or col.name) or [""]
+    table = [part.casefold() for part in _name_parts(relation)]
+    if qualifier and [part.casefold() for part in qualifier] != table[-len(qualifier) :]:
         return None
-    return match[2] or match[1].replace('""', '"')
+    return name
 
 
 def raw_column_types(spec: TableTransformSpec) -> list[list[str]] | None:

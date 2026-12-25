@@ -131,9 +131,14 @@ def test_string_key_compares_the_text_of_the_value(tmp_path: Path, from_file: bo
     assert {row["sku"]: row["label"] for row in loaded} == {"5": "batch 2", "5.0": "batch 1"}
 
 
-@pytest.mark.parametrize("kind", ["delimited", "parquet"])
-def test_whole_numbers_then_fractions_load_into_a_decimal_column(tmp_path: Path, kind: str) -> None:
-    doubled = _computed("CAST(price AS DECIMAL(21, 2)) * 2", "decimal")
+@pytest.mark.parametrize(
+    ("kind", "expression"),
+    [("delimited", "CAST(price AS DECIMAL(21, 2)) * 2"), ("parquet", "price * 2")],
+)
+def test_whole_numbers_then_fractions_load_into_a_decimal_column(
+    tmp_path: Path, kind: str, expression: str
+) -> None:
+    doubled = _computed(expression, "decimal")
     compile_documents([_doc(kind, "merge", price=MONEY, doubled=doubled)], tmp_path)
     engine = DuckDbEngine()
     for index, price in enumerate([Decimal("5"), Decimal("7.25")]):
@@ -154,7 +159,9 @@ def test_whole_numbers_then_fractions_load_into_a_decimal_column(tmp_path: Path,
         ("float", "1e400"),
         ("boolean", 2),
         ("date", datetime.datetime(2026, 1, 1, 10)),
+        ("date", "2026-01-01 10:00:00"),
         ("timestamp", "soon"),
+        ("timestamp", datetime.datetime.fromisoformat("9999-12-31T23:59:59-05:00")),
         ("binary", 5),
     ],
 )
@@ -167,6 +174,35 @@ def test_typed_source_refuses_a_value_the_declared_type_cannot_hold(
         _load(tmp_path, [{"sku": "a", "amount": value}])
 
 
+@pytest.mark.parametrize(
+    ("scalar_type", "value", "stored"),
+    [
+        ("boolean", "1", True),
+        ("boolean", "No", False),
+        ("date", "2026-01-01", datetime.date(2026, 1, 1)),
+        ("date", "2026-01-01 00:00:00", datetime.date(2026, 1, 1)),
+    ],
+)
+def test_typed_source_accepts_text_that_spells_a_value(
+    tmp_path: Path, scalar_type: str, value: str, stored: Any
+) -> None:
+    compile_documents([_doc("parquet", amount={"scalarType": scalar_type})], tmp_path)
+    assert _load(tmp_path, [{"sku": "a", "amount": value}])[0]["amount"] == stored
+
+
+def test_undeclared_column_with_mixed_values_keeps_their_python_text(tmp_path: Path) -> None:
+    compile_documents([_doc("parquet", copy=_computed("extra", "string"))], tmp_path)
+    rows = _load(tmp_path, [{"sku": "a", "extra": True}, {"sku": "b", "extra": "x"}])
+    assert {row["sku"]: row["copy"] for row in rows} == {"a": "True", "b": "x"}
+
+
+def test_input_that_no_model_reads_may_hold_decimals(tmp_path: Path) -> None:
+    compile_documents([_doc(price=MONEY)], tmp_path)
+    inputs = {"raw_prices": [{"sku": "a", "price": LONG}], "unused": [{"q": LONG}]}
+    result = run_committed_artifacts(tmp_path, inputs)
+    assert result.table_rows["ingested_prices"][0]["price"] == LONG
+
+
 def test_typed_source_refuses_an_undeclared_decimal(tmp_path: Path) -> None:
     compile_documents([_doc("parquet", doubled=_computed("price * 2", "float"))], tmp_path)
     assert _load(tmp_path, [{"sku": "a", "price": 1.5}])[0]["doubled"] == 3.0
@@ -174,7 +210,7 @@ def test_typed_source_refuses_an_undeclared_decimal(tmp_path: Path) -> None:
         _load(tmp_path, [{"sku": "a", "price": Decimal("1.5")}])
 
 
-@pytest.mark.parametrize("source", ["PRICE", '"price"', "raw_prices.price"])
+@pytest.mark.parametrize("source", ["PRICE", '"raw_prices".price', "raw_prices . price"])
 def test_typed_source_column_may_be_spelled_another_way(tmp_path: Path, source: str) -> None:
     price = {**MONEY, **_from(source, "decimal")}
     compile_documents([_doc("parquet", price=price)], tmp_path)
@@ -207,6 +243,19 @@ def test_manifest_without_raw_types_is_refused(tmp_path: Path) -> None:
     path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="no raw_types; recompile the documents"):
         _load(tmp_path, [{"sku": "a"}])
+
+
+@pytest.mark.apache_spark
+def test_spark_loads_a_decimal_from_a_backtick_quoted_column(
+    tmp_path: Path, spark_session: Any
+) -> None:
+    price = {**MONEY, **_from("`list price`", "decimal")}
+    compile_documents([_doc("parquet", price=price)], tmp_path)
+    engine = SparkSqlEngine(spark_session, use_temp_views=True)
+    rows = run_committed_artifacts(
+        tmp_path, {"raw_prices": [{"sku": "a", "list price": LONG}]}, engine=engine
+    ).table_rows["ingested_prices"]
+    assert rows[0]["price"] == LONG
 
 
 @pytest.mark.apache_spark
