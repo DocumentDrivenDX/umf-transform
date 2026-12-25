@@ -89,8 +89,8 @@ class ColumnTransform:
     scale: int | None = None
     length: int | None = None
     nullable: bool = True
-    uncompiled_derivation: bool = False
     type_declared: bool = True
+    uncompiled_derivation: bool = False
 
 
 _JOIN_TYPES = frozenset({"INNER", "LEFT", "RIGHT", "FULL", "CROSS"})
