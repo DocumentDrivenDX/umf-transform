@@ -383,7 +383,7 @@ def _parse_survivorship(ext: Mapping[str, Any]) -> SurvivorshipSpec | None:
         if isinstance(r, Mapping) and r.get("column")
     )
     return SurvivorshipSpec(
-        strategy=str(raw.get("strategy") or "coalesce").lower(),
+        strategy=str(raw.get("strategy") or "coalesce"),
         partition_by=tuple(str(c) for c in raw.get("partitionBy") or ()),
         order_by=tuple(str(c) for c in raw.get("orderBy") or ()),
         rules=rules,
@@ -421,18 +421,8 @@ def _ingestion_not_compiled(
     return found
 
 
-def _survivorship_not_compiled(
-    ext: Mapping[str, Any], fields: Sequence[Mapping[str, Any]], role: NodeRole
-) -> list[str]:
+def _column_survivorship_not_compiled(fields: Sequence[Mapping[str, Any]]) -> list[str]:
     found: list[str] = []
-    record_level = ext.get("survivorship")
-    if isinstance(record_level, Mapping):
-        strategy = record_level.get("strategy")
-        compiled = {"coalesce", "first_non_null"} if role != NodeRole.INGESTED else set()
-        if str(strategy or "coalesce").lower() not in compiled:
-            found.append(
-                f"survivorship.strategy {strategy!r} is not compiled for a {role.value} table"
-            )
     for field_elem in fields:
         derivation = _transform_ext(field_elem).get("derivation")
         column_level = derivation.get("survivorship") if isinstance(derivation, Mapping) else None
@@ -511,7 +501,7 @@ def parse_transform_document(
         survivorship=_parse_survivorship(ext),
         materialization=str(ext.get("materialization") or "table").lower(),
         not_compiled=(
-            *_survivorship_not_compiled(ext, fields, role),
+            *_column_survivorship_not_compiled(fields),
             *_ingestion_not_compiled(ext, module, primary_key),
         ),
         document=doc,

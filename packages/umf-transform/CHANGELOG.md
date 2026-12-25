@@ -8,6 +8,10 @@
 - Merge requires a declared primary key (compile error otherwise). A NULL or empty key after casting, a failed cast on a key column, or duplicates that the ordering does not decide fail the run and replace nothing. The emitted SQL raises with `raise_error`, which is Spark SQL; the DuckDB runtime maps it to `error`. In the LDP output the duplicate-key rule applies per micro-batch, since the dataset is a streaming table.
 - Upstream schema change needed: see `docs/upstream/transform-order-by.md`.
 
+### Survivorship and merge settings that are not compiled
+
+- Compile now refuses, naming the table, the field and the value: a whole-record `survivorship.strategy` other than `coalesce` and `first_non_null`, whole-record `survivorship.partitionBy` and `orderBy`, any whole-record survivorship on an ingested table, any column-level `derivation.survivorship`, `ingestion.keyFields` that differ from the primary key, and non-empty `ingestion.exclusionRules` and `ingestion.postUpsertRules`. These were accepted and ignored before.
+
 ### Excel review
 
 `export-excel` writes a workbook that keeps the whole document (review format 4), and `import-excel` applies only the cells and rows that changed. Workbooks written by 0.1.0a1 still import as before.

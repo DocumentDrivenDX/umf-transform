@@ -60,8 +60,23 @@ def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> 
 
 
 def _refuse_not_compiled(spec: TableTransformSpec) -> None:
-    if spec.not_compiled:
-        raise ValueError(f"table {spec.table_name!r}: {'; '.join(spec.not_compiled)}")
+    found = list(spec.not_compiled)
+    survivorship = spec.survivorship
+    if survivorship is not None:
+        compiled = {"coalesce", "first_non_null"} if spec.role != NodeRole.INGESTED else set()
+        if survivorship.strategy.lower() not in compiled:
+            found.append(
+                f"survivorship.strategy {survivorship.strategy!r} is not compiled "
+                f"for a {spec.role.value} table"
+            )
+        for name, value in (
+            ("partitionBy", survivorship.partition_by),
+            ("orderBy", survivorship.order_by),
+        ):
+            if value:
+                found.append(f"survivorship.{name} {list(value)!r} is not compiled")
+    if found:
+        raise ValueError(f"table {spec.table_name!r}: {'; '.join(found)}")
 
 
 def render_ingested_select_sql(

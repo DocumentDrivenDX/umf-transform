@@ -10,7 +10,9 @@ from typing import Any
 
 import pytest
 
+from umf_transform import NodeRole, SurvivorshipSpec, TableTransformSpec
 from umf_transform.compile import compile_documents
+from umf_transform.emitters.sql import emit_curated_sql
 
 
 def _doc(transform: dict[str, Any], derivation: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -53,9 +55,12 @@ def _doc(transform: dict[str, Any], derivation: dict[str, Any] | None = None) ->
     }
 
 
-def _gold(strategy: str) -> dict[str, Any]:
+def _gold(strategy: str, **survivorship: Any) -> dict[str, Any]:
     rules = [{"column": "label", "sources": ["label", "region"]}]
-    return {"stage": "gold", "survivorship": {"strategy": strategy, "rules": rules}}
+    return {
+        "stage": "gold",
+        "survivorship": {"strategy": strategy, "rules": rules, **survivorship},
+    }
 
 
 def _merge(**ingestion: Any) -> dict[str, Any]:
@@ -71,14 +76,20 @@ def _files(root: Path) -> dict[str, str]:
     [
         (_doc(_gold("latest")), "survivorship.strategy", "'latest'"),
         (
+            _doc(_gold("coalesce", partitionBy=["item_id"])),
+            "survivorship.partitionBy",
+            "['item_id']",
+        ),
+        (_doc(_gold("coalesce", orderBy=["region"])), "survivorship.orderBy", "['region']"),
+        (
             _doc({**_gold("coalesce"), "stage": "ingested"}),
             "survivorship.strategy",
             "'coalesce'",
         ),
         (
-            _doc(_merge(), {"expression": "label", "survivorship": {"strategy": "custom"}}),
+            _doc(_merge(), {"expression": "label", "survivorship": {"strategy": "coalesce"}}),
             "column 'label': derivation.survivorship.strategy",
-            "'custom'",
+            "'coalesce'",
         ),
         (_doc(_merge(keyFields=["item_id"])), "ingestion.keyFields", "['item_id']"),
         (
@@ -104,6 +115,20 @@ def test_uncompiled_field_is_refused_without_output(
     assert field in message
     assert value in message
     assert _files(tmp_path) == {}
+
+
+def test_strategy_of_a_spec_built_in_code_is_refused() -> None:
+    spec = TableTransformSpec(
+        table_name="items",
+        node_id="gold_items",
+        role=NodeRole.GOLD,
+        document_id="commerce.items",
+        module_id="items",
+        record_name="Item",
+        survivorship=SurvivorshipSpec(strategy="latest"),
+    )
+    with pytest.raises(ValueError, match=r"table 'items': survivorship\.strategy 'latest'"):
+        emit_curated_sql(spec)
 
 
 def test_key_fields_naming_the_primary_key_change_nothing(tmp_path: Path) -> None:
