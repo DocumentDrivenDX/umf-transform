@@ -522,6 +522,24 @@ def test_dependency_by_module_id(tmp_path: Path) -> None:
         assert f"FROM {relation} AS customers" in text
 
 
+@pytest.mark.parametrize("other", [{"nodeId": "customers"}, {"output": {"tableName": "customers"}}])
+def test_module_dependency_keeps_its_node_when_the_table_name_is_shared(
+    tmp_path: Path, other: dict[str, Any]
+) -> None:
+    summary: Any = _customer_order_summary_doc()
+    module = summary["modules"][0]
+    ext = {"stage": "gold", "dependencies": [{"module": "cust"}], **other}
+    module["extensions"]["umf.transform"] = ext
+    module["elements"] = [{"id": "customer_id", "kind": "field", "scalarType": "string"}]
+    manifest = compile_documents([_cust_module_doc(), summary], tmp_path)
+
+    [gold] = [node for node in manifest["nodes"] if node["role"] == "gold"]
+    assert gold["depends_on"] == ["ingested_customers"]
+    for path in ("sql", "dbt/models", "ldp/sql"):
+        text = (tmp_path / path / f"{gold['node_id']}.sql").read_text(encoding="utf-8")
+        assert "ingested_customers" in text
+
+
 def test_ambiguous_module_id_dependency_is_refused(tmp_path: Path) -> None:
     other = _cust_module_doc()
     other["modules"][0]["extensions"]["umf.transform"]["output"]["tableName"] = "customers_eu"

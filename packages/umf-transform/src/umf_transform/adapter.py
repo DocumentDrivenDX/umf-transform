@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -476,27 +477,31 @@ def _resolve_dependency(
 
 
 def _name_module_dependencies(specs: Sequence[TableTransformSpec]) -> None:
-    """Replace dependencies that match only a module id with that module's table name."""
-    known = {name for spec in specs for name in (spec.node_id, spec.table_name)}
-    tables_by_module: dict[str, list[str]] = {}
+    """Replace dependencies that match only a module id with that module's table name.
+
+    The node id is used instead when another document also uses the table name.
+    """
+    uses = Counter(name for spec in specs for name in {spec.node_id, spec.table_name})
+    specs_by_module: dict[str, list[TableTransformSpec]] = {}
     for spec in specs:
-        tables_by_module.setdefault(spec.module_id, []).append(spec.table_name)
+        specs_by_module.setdefault(spec.module_id, []).append(spec)
 
     for spec in specs:
         table_refs = {spec.base_table, *(join.table for join in spec.joins)}
         names: list[str] = []
         for dep in spec.dependencies:
-            tables = tables_by_module.get(dep, [])
-            if dep in known or dep in table_refs or not tables:
+            owners = specs_by_module.get(dep, [])
+            if dep in uses or dep in table_refs or not owners:
                 names.append(dep)
                 continue
-            if len(tables) > 1:
+            if len(owners) > 1:
                 msg = (
                     f"ambiguous module dependency {dep!r} referenced by {spec.node_id!r}; "
-                    f"candidate tables: {', '.join(sorted(tables))}"
+                    f"candidate tables: {', '.join(sorted(owner.table_name for owner in owners))}"
                 )
                 raise ValueError(msg)
-            names.append(tables[0])
+            owner = owners[0]
+            names.append(owner.table_name if uses[owner.table_name] == 1 else owner.node_id)
         spec.dependencies = tuple(dict.fromkeys(names))
 
 

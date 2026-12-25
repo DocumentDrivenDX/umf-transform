@@ -68,13 +68,15 @@ def _eval_not_null(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expec
 def _comparable(value: Any, cell_type: type) -> Any:
     """Convert a cell or string literal for comparison with *cell_type* cells.
 
-    Naive datetimes count as UTC. A literal that cannot be parsed is returned as is.
+    Naive datetimes count as UTC. Aware ones get their fixed offset, since Python never treats
+    a time in a DST fold as equal to the same instant in another zone. A literal that cannot be parsed is returned as is.
     """
     try:
         if issubclass(cell_type, datetime.datetime):
             stamp = datetime.datetime.fromisoformat(value) if isinstance(value, str) else value
-            if isinstance(stamp, datetime.datetime) and stamp.tzinfo is None:
-                return stamp.replace(tzinfo=datetime.UTC)
+            if isinstance(stamp, datetime.datetime):
+                offset = stamp.utcoffset() or datetime.timedelta()
+                return stamp.replace(tzinfo=datetime.timezone(offset))
             return stamp
         if issubclass(cell_type, datetime.date) and isinstance(value, str):
             return datetime.date.fromisoformat(value)

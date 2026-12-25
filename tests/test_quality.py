@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -210,6 +211,7 @@ def test_profile_rows() -> None:
 _DAY = datetime.date(2026, 1, 15)
 _NAIVE = datetime.datetime(2026, 1, 15, 9)
 _AWARE = datetime.datetime(2026, 1, 15, 11, tzinfo=datetime.timezone(datetime.timedelta(hours=2)))
+_FOLD = datetime.datetime(2026, 11, 1, 1, 30, fold=1, tzinfo=ZoneInfo("America/New_York"))
 
 
 @pytest.mark.parametrize(
@@ -220,6 +222,7 @@ _AWARE = datetime.datetime(2026, 1, 15, 11, tzinfo=datetime.timezone(datetime.ti
         (_NAIVE, "2026-01-15T09:00:00Z", "2026-01-15T09:00:01Z"),
         (_AWARE, "2026-01-15T09:00:00", "2026-01-15T09:00:01"),
         (_AWARE, "2026-01-15T09:00:00Z", "2026-01-15T09:00:01Z"),
+        (_FOLD, "2026-11-01T06:30:00Z", "2026-11-01T06:30:01Z"),
     ],
 )
 def test_temporal_cells_match_string_literals(cell: Any, literal: str, later: str) -> None:
