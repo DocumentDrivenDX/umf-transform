@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 
 from umf_transform.backbone import run_committed_artifacts
@@ -509,6 +510,18 @@ def test_table_name_of_a_raw_input_stays_a_view_and_runs_again(tmp_path: Path) -
         model = run_committed_artifacts(tmp_path, inputs, engine=engine).table_rows["crm"]
         assert engine.fetch_rows("customers") == model
     assert created == ["TABLE", "VIEW"] * 3
+
+
+def test_table_name_view_keeps_a_model_table_that_took_over_a_raw_name(tmp_path: Path) -> None:
+    _compile_customers(tmp_path / "crm", "customers", "crm", "raw_customers")
+    _compile_customers(tmp_path / "model", "clients", "customers", "raw_customers")
+    rows = _raw_commerce_inputs()["raw_customers"]
+    engine = DuckDbEngine()
+    run_committed_artifacts(tmp_path / "crm", {"customers": rows}, engine=engine)
+    model = run_committed_artifacts(tmp_path / "model", {"raw_customers": rows}, engine=engine)
+    with pytest.raises(duckdb.CatalogException, match="customers"):
+        run_committed_artifacts(tmp_path / "crm", {"raw_customers": rows[:1]}, engine=engine)
+    assert engine.fetch_rows("customers") == model.table_rows["customers"]
 
 
 def test_conformance_suite_reports_divergence_after_quality_failure(

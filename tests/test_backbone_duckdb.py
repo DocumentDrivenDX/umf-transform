@@ -379,6 +379,8 @@ def test_split_sql_statements_quote_and_comment_aware() -> None:
 def test_adapt_sql_for_duckdb_double_quotes_backtick_identifiers() -> None:
     sql = "SELECT '`a`' AS `x``y` FROM `my \"t\"`"
     assert adapt_sql_for_duckdb(sql) == 'SELECT \'`a`\' AS "x`y" FROM "my ""t"""'
+    for unclosed in ("SELECT `name", "SELECT `name``"):
+        assert adapt_sql_for_duckdb(unclosed) == unclosed
 
 
 def test_adapt_sql_for_duckdb_normalizes_casts_and_temporal_formats() -> None:

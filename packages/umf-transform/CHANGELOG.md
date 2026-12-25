@@ -51,7 +51,7 @@
 
 ### Fixed
 
-- An ingested model with a custom `nodeId` runs again when its `output.tableName` needs quoting, differs only by case from its `nodeId` or source relation, or is also the name of a raw input. The run creates no view for a `tableName` that contains a dot. With `SparkSqlEngine` writing tables, the catalog must accept the name: Delta, for example, refuses a hyphen.
+- An ingested model with a custom `nodeId` runs again when its `output.tableName` needs quoting, differs only by case from its `nodeId` or source relation, or is also the name of a raw input. The run creates no view for a `tableName` that contains a dot. With `SparkSqlEngine` writing tables, the catalog must accept the name: Delta, for example, refuses a hyphen. On one kept DuckDB database, a run still fails when it passes raw rows under a `tableName` that an earlier run made a view, and when a new `DuckDbEngine` gets no raw rows under a `tableName` for which an earlier engine left a table.
 
 ### Excel review
 
