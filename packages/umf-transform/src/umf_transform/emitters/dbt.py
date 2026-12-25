@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import yaml
 
-from umf_transform.adapter import TableTransformSpec, upstream_names
+from umf_transform.adapter import TableTransformSpec
 from umf_transform.emitters.sql import (
     render_curated_select_sql,
     render_ingested_select_sql,
@@ -143,7 +143,8 @@ def _render_schema_yml(
 def _render_model_sql(
     spec: TableTransformSpec,
     plan: LogicalPlan,
-    specs: Sequence[TableTransformSpec],
+    by_table: Mapping[str, TableTransformSpec],
+    by_node: Mapping[str, TableTransformSpec],
 ) -> str:
     node = plan.nodes[spec.node_id]
     mat = (
@@ -159,13 +160,11 @@ def _render_model_sql(
         source_ref = f"{{{{ source('raw', '{spec.source.relation}') }}}}"
         return config_header + render_ingested_select_sql(spec, from_relation=source_ref) + "\n"
 
-    names = upstream_names(spec, specs)
-
     def resolve_ref(dep: str) -> str:
-        if dep.casefold() in names:
-            return f"{{{{ ref('{names[dep.casefold()]}') }}}}"
-        if spec.source is not None and dep == spec.source.relation:
-            return f"{{{{ source('raw', '{dep}') }}}}"
+        if dep in by_node:
+            return f"{{{{ ref('{dep}') }}}}"
+        if dep in by_table:
+            return f"{{{{ ref('{by_table[dep].node_id}') }}}}"
         return dep
 
     return config_header + render_curated_select_sql(spec, relation_resolver=resolve_ref) + "\n"
@@ -189,7 +188,7 @@ def emit_dbt_project(
         "models/schema.yml": _render_schema_yml(ordered_specs, by_table),
     }
     for spec in ordered_specs:
-        files[f"models/{spec.node_id}.sql"] = _render_model_sql(spec, plan, specs)
+        files[f"models/{spec.node_id}.sql"] = _render_model_sql(spec, plan, by_table, by_node)
     return DbtProjectFiles(files=dict(sorted(files.items())))
 
 

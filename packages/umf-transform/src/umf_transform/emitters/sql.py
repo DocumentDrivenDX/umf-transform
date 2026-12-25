@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
-from umf_transform.adapter import ColumnTransform, TableTransformSpec, upstream_names
+from umf_transform.adapter import ColumnTransform, TableTransformSpec
 from umf_transform.ir import LogicalPlan, NodeRole
 from umf_transform.provenance import PROVENANCE_COLUMNS
 
@@ -166,7 +166,7 @@ def _resolved_relation(ref: str, original: str, alias: str | None) -> str:
         return f"{ref} AS {alias}"
     if ref != original:
         # Keep qualifiers in 'on'/expressions usable after a physical-name rewrite.
-        return f"{ref} AS {original.rsplit('.', 1)[-1]}"
+        return f"{ref} AS {original}"
     return ref
 
 
@@ -189,14 +189,9 @@ def render_curated_select_sql(
         projections.append(f"    {expr or col.name} AS {col.name}")
     select_body = ",\n".join(projections) if projections else "    *"
 
-    if spec.source is not None:
-        relation = spec.source.relation
-        placed = {relation_resolver(name) for name in (relation, *(j.table for j in spec.joins))}
-        unplaced = (dep for dep in spec.dependencies if relation_resolver(dep) not in placed)
-        fallback = next(unplaced, relation)
-    else:
-        fallback = spec.dependencies[0] if spec.dependencies else spec.table_name
-    base_source = spec.base_table or fallback
+    base_source = spec.base_table or (
+        spec.dependencies[0] if spec.dependencies else spec.table_name
+    )
     base_ref = relation_resolver(base_source)
     from_clause = f"FROM {_resolved_relation(base_ref, base_source, spec.base_alias)}"
 
@@ -255,10 +250,13 @@ def emit_sql_for_spec(
 ) -> str:
     """Dispatch deterministic SQL emission for *spec* using *plan*."""
     del plan
+    by_table = {s.table_name: s.node_id for s in specs_by_node.values()}
     if spec.role == NodeRole.INGESTED:
         return emit_ingested_sql(spec)
-    names = upstream_names(spec, specs_by_node.values())
-    return emit_curated_sql(spec, relation_resolver=lambda dep: names.get(dep.casefold(), dep))
+    return emit_curated_sql(
+        spec,
+        relation_resolver=lambda dep: dep if dep in specs_by_node else by_table.get(dep, dep),
+    )
 
 
 __all__ = [

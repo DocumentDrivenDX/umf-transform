@@ -8,7 +8,6 @@ from __future__ import annotations
 import ast
 import datetime
 import json
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +16,7 @@ import pytest
 from umf_transform import cli
 from umf_transform.backbone import run_committed_artifacts, verify_manifest_digests
 from umf_transform.compile import compile_documents
-from umf_transform.sql_runtime import DuckDbEngine, adapt_sql_for_duckdb, split_sql_statements
+from umf_transform.sql_runtime import adapt_sql_for_duckdb, split_sql_statements
 
 
 def _customers_doc() -> dict[str, object]:
@@ -652,35 +651,6 @@ def test_gold_output_gets_baseline_checks_beside_curated_ones(tmp_path: Path) ->
     assert result.success and tiers == {"preferred", "standard", "enterprise"}
 
 
-@pytest.mark.parametrize(
-    ("relation", "first_total"),
-    [("Ingested_Orders", 1501), ("orders", 1501), ("raw_orders", 1500)],
-)
-def test_gold_reads_rows_from_its_source_relation(
-    tmp_path: Path, relation: str, first_total: int
-) -> None:
-    pytest.importorskip("duckdb")
-    gold: Any = _orders_doc()
-    module = gold["modules"][0]
-    module["extensions"]["umf.transform"] = {
-        "stage": "gold",
-        "output": {"tableName": "order_facts"},
-        "source": {"kind": "table", "relation": relation},
-    }
-    orders: Any = _orders_doc()
-    total = next(e for e in orders["modules"][0]["elements"] if e["id"] == "total_cents")
-    total["extensions"] = {"umf.transform": {"expression": "total_cents + 1"}}
-    compile_documents([gold, orders], tmp_path, project_name="p")
-    raw = [
-        {**row, "total_cents": int(str(row["total_cents"]))}
-        for row in _raw_commerce_inputs()["raw_orders"]
-    ]
-    result = run_committed_artifacts(tmp_path, {"raw_orders": raw})
-    totals = {r["order_id"]: r["total_cents"] for r in result.table_rows["gold_order_facts"]}
-    assert totals.keys() == {r["order_id"] for r in raw}
-    assert totals["O-101"] == first_total
-
-
 def _rename_tier(doc: Any, name: str, **settings: Any) -> Any:
     tier = next(e for e in doc["modules"][0]["elements"] if e["id"] == "tier")
     tier.pop("allowedValues")
@@ -694,32 +664,6 @@ def test_column_named_string_keeps_its_name(tmp_path: Path) -> None:
     rows = [{"customer_id": "C-1", "string": "blue", "signup_date": "2026-01-15"}]
     result = run_committed_artifacts(tmp_path, {"raw_customers": rows})
     assert [r["string"] for r in result.table_rows["ingested_customers"]] == ["blue"]
-
-
-def _through_duckdb(values: list[Decimal | None]) -> list[object]:
-    engine = DuckDbEngine()
-    engine.register_rows("raw_totals", [{"total": v} for v in values])
-    return [row["total"] for row in engine.fetch_rows("raw_totals")]
-
-
-def test_decimal_inputs_load_exactly() -> None:
-    pytest.importorskip("duckdb")
-    texts = ["12345678901234567.89", "0.001", "-5", "1E+20", "0.00"]
-    values = [*(Decimal(t) for t in texts), None]
-    assert _through_duckdb(values) == values
-    for text in (
-        "0.06109732821188168856417453413175624524",
-        "6.08430486023615221945184E-13",
-        "0E+38",
-    ):
-        pair = [Decimal(text), Decimal("0.10")]
-        assert _through_duckdb(pair) == pair
-
-
-@pytest.mark.parametrize("text", ["1" * 38 + ".5", "1E-39", "1E+38", "NaN", "Infinity"])
-def test_decimal_inputs_beyond_duckdb_decimal_load_as_text(text: str) -> None:
-    pytest.importorskip("duckdb")
-    assert _through_duckdb([Decimal(text), Decimal("1.5")]) == [text, "1.5"]
 
 
 def _at_least(literal: dict[str, str]) -> dict[str, object]:

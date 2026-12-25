@@ -388,28 +388,17 @@ def _quote_ident(identifier: str) -> str:
     return f'"{escaped}"'
 
 
-def _infer_decimal_type(values: Sequence[decimal.Decimal]) -> str:
-    """Return the narrowest ``DECIMAL`` holding every value exactly, or ``VARCHAR``."""
-    if not all(v.is_finite() for v in values):
-        return "VARCHAR"
-    scale = max(0, *(-int(v.as_tuple().exponent) for v in values))
-    integer_digits = max(0, *(v.adjusted() + 1 if v else 0 for v in values))
-    precision = max(1, integer_digits + scale)
-    return f"DECIMAL({precision}, {scale})" if precision <= 38 else "VARCHAR"
-
-
 def _infer_duckdb_type(values: Sequence[Any]) -> str:
     """Infer a DuckDB column type from observed non-null Python values."""
     non_null = [v for v in values if v is not None]
     if not non_null:
         return "VARCHAR"
-    if all(isinstance(v, decimal.Decimal) for v in non_null):
-        return _infer_decimal_type(non_null)
 
     rules: tuple[tuple[Any, str], ...] = (
         (lambda v: isinstance(v, bool), "BOOLEAN"),
         (lambda v: isinstance(v, int) and not isinstance(v, bool), "BIGINT"),
         (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool), "DOUBLE"),
+        (lambda v: isinstance(v, decimal.Decimal), "DOUBLE"),
         (lambda v: isinstance(v, datetime.datetime), "TIMESTAMP"),
         (
             lambda v: isinstance(v, datetime.date) and not isinstance(v, datetime.datetime),
@@ -426,10 +415,10 @@ def _coerce_cell(value: Any, col_type: str) -> Any:
     """Coerce a Python value to match the inferred DuckDB column type."""
     if value is None:
         return None
-    if col_type == "VARCHAR":
+    if col_type == "VARCHAR" and not isinstance(value, str):
         return str(value)
-    if isinstance(value, decimal.Decimal):
-        return format(value, "f")
+    if col_type == "DOUBLE" and isinstance(value, decimal.Decimal):
+        return float(value)
     return value
 
 

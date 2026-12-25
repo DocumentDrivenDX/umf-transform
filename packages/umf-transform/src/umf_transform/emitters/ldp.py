@@ -18,7 +18,7 @@ from typing import Any
 
 from umf_quality.baseline import generate_baseline_suite
 from umf_quality.models import Expectation, ExpectationSuite, QualityStage, Severity
-from umf_transform.adapter import TableTransformSpec, upstream_names
+from umf_transform.adapter import TableTransformSpec
 from umf_transform.emitters.sql import (
     render_curated_select_sql,
     render_ingested_select_sql,
@@ -210,7 +210,8 @@ def _expectations_for_spec(
 def _render_dataset_sql(
     spec: TableTransformSpec,
     constraints: Sequence[LdpExpectation],
-    specs: Sequence[TableTransformSpec],
+    by_node: Mapping[str, TableTransformSpec],
+    by_table: Mapping[str, TableTransformSpec],
 ) -> tuple[str, str]:
     if spec.role == NodeRole.INGESTED:
         from_rel = spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
@@ -223,10 +224,14 @@ def _render_dataset_sql(
             "STREAMING TABLE" if spec.materialization == "streaming_table" else "MATERIALIZED VIEW"
         )
 
-        names = upstream_names(spec, specs)
-        select_sql = render_curated_select_sql(
-            spec, relation_resolver=lambda dep: f"LIVE.{names.get(dep.casefold(), dep)}"
-        )
+        def resolve_live(dep: str) -> str:
+            if dep in by_node:
+                return f"LIVE.{dep}"
+            if dep in by_table:
+                return f"LIVE.{by_table[dep].node_id}"
+            return f"LIVE.{dep}"
+
+        select_sql = render_curated_select_sql(spec, relation_resolver=resolve_live)
 
     lines = [
         f"-- Dataset: {spec.node_id}",
@@ -255,6 +260,7 @@ def emit_ldp_project(
 ) -> LdpProjectFiles:
     """Emit a deterministic Databricks LDP project from validated specs and plan."""
     by_node = {spec.node_id: spec for spec in specs}
+    by_table = {spec.table_name: spec for spec in specs}
     ordered_specs = [by_node[nid] for nid in plan.topological_order() if nid in by_node]
 
     files: dict[str, str] = {}
@@ -265,7 +271,7 @@ def emit_ldp_project(
         exps = _expectations_for_spec(spec, suites_by_node)
         constraints = derive_ldp_constraints(exps, error_action=error_action)
         sql_path = f"sql/{spec.node_id}.sql"
-        sql_text, mat_slug = _render_dataset_sql(spec, constraints, specs)
+        sql_text, mat_slug = _render_dataset_sql(spec, constraints, by_node, by_table)
         files[sql_path] = sql_text
         libraries.append({"file": {"path": sql_path}})
         dataset_entries.append({

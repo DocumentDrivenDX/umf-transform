@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -477,50 +477,54 @@ def parse_transform_document(
     )
 
 
-def upstream_names(spec: TableTransformSpec, specs: Iterable[TableTransformSpec]) -> dict[str, str]:
-    """Map the casefolded table names and node ids of the other *specs* to their node ids."""
-    others = [other for other in specs if other is not spec]
-    by_table = {other.table_name.casefold(): other.node_id for other in others}
-    return by_table | {other.node_id.casefold(): other.node_id for other in others}
+def _resolve_dependency(
+    dep: str,
+    consumer_id: str,
+    by_node: Mapping[str, TableTransformSpec],
+    by_table: Mapping[str, TableTransformSpec],
+) -> str:
+    if dep in by_node:
+        return dep
+    if dep in by_table:
+        return by_table[dep].node_id
+    msg = f"unknown upstream dependency {dep!r} referenced by {consumer_id!r}"
+    raise ValueError(msg)
 
 
 def _reject_shared_names(specs: Sequence[TableTransformSpec]) -> None:
-    for label, attr in (("tableName", "table_name"), ("nodeId", "node_id")):
-        seen: dict[str, TableTransformSpec] = {}
-        for spec in specs:
-            name = getattr(spec, attr)
-            other = seen.get(name.casefold())
-            if other is not None:
+    owners: dict[str, tuple[int, str]] = {}
+    for index, spec in enumerate(specs):
+        for label, name in (("tableName", spec.table_name), ("nodeId", spec.node_id)):
+            owner, owner_label = owners.setdefault(name.casefold(), (index, label))
+            if owner != index:
                 msg = (
-                    f"documents {other.document_id!r} and {spec.document_id!r} share "
-                    f"{label} {name!r} (compared without case)"
+                    f"{owner_label} of document {specs[owner].document_id!r} and {label} of "
+                    f"document {spec.document_id!r} are both {name!r} (compared without case)"
                 )
                 raise ValueError(msg)
-            seen[name.casefold()] = spec
 
 
 def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
     """Build and cycle-check a :class:`LogicalPlan` from parsed table specs."""
     _reject_shared_names(specs)
     plan = LogicalPlan()
+    by_node = {spec.node_id: spec for spec in specs}
+    by_table = {spec.table_name: spec for spec in specs}
     models = {spec.node_id.casefold(): spec for spec in specs if spec.role != NodeRole.SOURCE}
 
     for spec in specs:
         deps: set[str] = set()
-        names = upstream_names(spec, specs)
         if spec.source is not None:
             relation = spec.source.relation
-            ingested = spec.role == NodeRole.INGESTED
             model = models.get(relation.casefold())
-            if model is not None and (ingested or model is spec):
+            if model is not None and (spec.role == NodeRole.INGESTED or model is spec):
                 msg = (
                     f"document {spec.document_id!r}: source relation {relation!r} is the "
                     f"nodeId of document {model.document_id!r} (compared without case); "
                     "an ingested source must be a raw relation and no model can read itself"
                 )
                 raise ValueError(msg)
-            upstream = None if ingested else names.get(relation.casefold())
-            if upstream is None:
+            if model is None:
                 plan.add(
                     PlanNode(
                         node_id=relation,
@@ -529,13 +533,10 @@ def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
                         external=spec.source.external,
                     )
                 )
-            deps.add(upstream or relation)
+            deps.add(relation if model is None else model.node_id)
 
         for dep in spec.dependencies:
-            if dep.casefold() not in names:
-                msg = f"unknown upstream dependency {dep!r} referenced by {spec.node_id!r}"
-                raise ValueError(msg)
-            deps.add(names[dep.casefold()])
+            deps.add(_resolve_dependency(dep, spec.node_id, by_node, by_table))
 
         expensive = bool(spec.joins or spec.group_by or spec.survivorship)
         plan.add(
@@ -574,5 +575,4 @@ __all__ = [
     "build_logical_plan",
     "parse_documents",
     "parse_transform_document",
-    "upstream_names",
 ]

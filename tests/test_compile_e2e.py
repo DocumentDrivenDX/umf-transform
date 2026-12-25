@@ -544,14 +544,24 @@ def test_shared_model_names_are_refused(
     for doc, name in zip(docs, (first, second), strict=True):
         ext = doc["modules"][0]["extensions"]["umf.transform"]
         (ext if setting == "nodeId" else ext["output"])[setting] = name
-    with pytest.raises(ValueError, match=setting) as refused:
+    with pytest.raises(ValueError, match="compared without case") as refused:
         compile_documents(docs, tmp_path / "out", project_name="commerce_pipe")
     assert all(name in str(refused.value) for name in ("commerce.orders", "commerce.customers"))
 
 
+@pytest.mark.parametrize("node_id", ["customers", "Customers"])
+def test_table_name_that_is_another_node_id_is_refused(tmp_path: Path, node_id: str) -> None:
+    docs: list[Any] = [_orders_doc(), _customers_doc()]
+    docs[0]["modules"][0]["extensions"]["umf.transform"]["nodeId"] = node_id
+    for ordered in (docs, docs[::-1]):
+        with pytest.raises(ValueError, match="compared without case") as refused:
+            compile_documents(ordered, tmp_path / "out", project_name="commerce_pipe")
+        assert all(name in str(refused.value) for name in ("commerce.orders", "commerce.customers"))
+
+
 def test_repeated_spec_is_refused() -> None:
     spec = parse_transform_document(_orders_doc())
-    with pytest.raises(ValueError, match="share tableName"):
+    with pytest.raises(ValueError, match="tableName of document"):
         build_logical_plan([spec, spec])
 
 
@@ -579,67 +589,32 @@ def test_gold_source_relation_named_as_a_model_is_a_dependency(tmp_path: Path) -
 
 
 @pytest.mark.parametrize(
-    ("relation", "node_id", "dbt_ref"),
+    ("relation", "dependencies", "joined", "base"),
     [
-        ("Ingested_Orders", "ingested_orders", "ref('ingested_orders')"),
-        ("orders", "ingested_orders", "ref('ingested_orders')"),
-        ("landing.order_totals", None, "source('raw', 'landing.order_totals')"),
-        ("customer_order_summary", None, "source('raw', 'customer_order_summary')"),
+        ("customers", ["customers", "orders"], False, "customers"),
+        ("ingested_customers", ["ingested_customers", "ingested_orders"], False, "customers"),
+        ("customers", ["orders", "customers"], False, "orders"),
+        ("customers", ["customers"], True, "customers"),
     ],
 )
-def test_gold_reads_its_source_relation_without_another_base(
-    tmp_path: Path, relation: str, node_id: str | None, dbt_ref: str
-) -> None:
-    gold: Any = _customer_order_summary_doc()
-    module = gold["modules"][0]
-    module["extensions"]["umf.transform"] = {
-        "stage": "gold",
-        "output": {"tableName": "customer_order_summary"},
-        "source": {"kind": "table", "relation": relation},
-    }
-    for element in module["elements"]:
-        element["extensions"] = {}
-    manifest = compile_documents([gold, _orders_doc()], tmp_path, project_name="commerce_pipe")
-
-    target = node_id or relation
-    nodes = {node["node_id"]: node for node in manifest["nodes"]}
-    assert nodes["gold_customer_order_summary"]["depends_on"] == [target]
-    for folder, expected in (
-        ("sql", target),
-        ("dbt/models", f"{{{{ {dbt_ref} }}}}"),
-        ("ldp/sql", f"LIVE.{target}"),
-    ):
-        text = (tmp_path / folder / "gold_customer_order_summary.sql").read_text(encoding="utf-8")
-        alias = relation.rsplit(".", 1)[-1]
-        assert text.split("\nFROM ")[1].strip().removesuffix(";") in {
-            expected,
-            f"{expected} AS {alias}",
-        }
-
-
-@pytest.mark.parametrize(
-    ("dependencies", "base"),
-    [
-        ([], "customers AS c"),
-        (["orders", "customers"], "customers AS c"),
-        (["ingested_orders"], "customers AS c"),
-        (["Orders", "Ingested_Customers"], "customers AS c"),
-        (["orders", "regions"], "regions AS c"),
-    ],
-)
-def test_gold_joins_onto_its_source_relation(
-    tmp_path: Path, dependencies: list[str], base: str
+def test_gold_without_a_base_table_selects_from_its_first_dependency(
+    tmp_path: Path, relation: str, dependencies: list[str], joined: bool, base: str
 ) -> None:
     gold: Any = _customer_order_summary_doc()
     settings = gold["modules"][0]["extensions"]["umf.transform"]
     del settings["baseTable"]
+    if not joined:
+        del settings["joins"]
     settings["dependencies"] = dependencies
-    settings["source"] = {"kind": "table", "relation": "customers"}
-    regions: Any = _customers_doc()
-    regions["modules"][0]["extensions"]["umf.transform"]["output"]["tableName"] = "regions"
-    compile_documents([gold, _orders_doc(), _customers_doc(), regions], tmp_path)
-    text = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
-    assert f"FROM ingested_{base}\nLEFT JOIN ingested_orders AS o" in text
+    settings["source"] = {"kind": "table", "relation": relation}
+    compile_documents([_orders_doc(), _customers_doc(), gold], tmp_path)
+    for folder, expected in (
+        ("sql", f"ingested_{base}"),
+        ("dbt/models", f"{{{{ ref('ingested_{base}') }}}}"),
+        ("ldp/sql", f"LIVE.ingested_{base}"),
+    ):
+        text = (tmp_path / folder / "gold_customer_order_summary.sql").read_text(encoding="utf-8")
+        assert f"\nFROM {expected} AS c\n" in text
 
 
 def test_gold_source_relation_naming_itself_is_refused(tmp_path: Path) -> None:
