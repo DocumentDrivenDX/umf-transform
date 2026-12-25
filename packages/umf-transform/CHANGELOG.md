@@ -8,6 +8,7 @@
 - Decimal `precision` and `scale` facets must be integers with precision 1 to 38 and scale 0 to precision; anything else is refused.
 - Two documents that share a node id or a table name, ignoring case, are refused.
 - Each non-source node in `manifest.json` has a new `table_name` key, and a run refuses a node without it or without its `quality/<table_name>.json` suite. Recompile artifacts made by an earlier version.
+- `migrate-tablespec` keeps a column's `source_column` when it is the column's only transform setting.
 
 ### Merge ingestion: ordering and key checks
 
