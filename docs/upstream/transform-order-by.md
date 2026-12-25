@@ -1,7 +1,7 @@
 # Proposed upstream change: `orderBy` entries and merge key rules
 
-The pinned `transform.schema.json` (umf-v0.10.18, hash-checked) types `source.orderBy`
-as an array of strings and does not describe `ingestion.orderBy`. `umf-transform` already
+The pinned `transform.schema.json` (copied from umf-v0.10.18, hash-checked) types `source.orderBy`
+as an array of strings and does not describe `ingestion.orderBy`. The released `umf-v0.10.24` schema still types `orderBy` as strings. `umf-transform` already
 accepts the richer form below; the schema in `DocumentDrivenDX/umf`
 (`spec/extensions/transform/schema.json`) must change to describe it.
 
