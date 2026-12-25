@@ -4,8 +4,9 @@
 """Append and merge loading of a batch into an existing ingested target, atomically.
 
 Batch identity is the upstream file hash (``meta_source_checksum``). Append skips hashes
-already in the target; merge keeps a ledger table of every hash it has loaded, because a
-loaded batch whose rows all lost to later ones leaves no trace in the target.
+already in the target; merge keeps a ledger table of the hash of each file with a row left once the
+batch is reduced to one row per key, because such a row may lose to a stored one and leave no
+trace in the target.
 """
 
 from __future__ import annotations
