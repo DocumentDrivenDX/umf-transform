@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,14 @@ def _write_deterministic(path: Path, content: str) -> tuple[str, int]:
     encoded = content.encode("utf-8")
     path.write_bytes(encoded)
     return hashlib.sha256(encoded).hexdigest(), len(encoded)
+
+
+def _check_contained(out_root: Path, relpaths: Iterable[str]) -> None:
+    resolved_root = out_root.resolve()
+    for relpath in relpaths:
+        if not (out_root / relpath).resolve().is_relative_to(resolved_root):
+            msg = f"output path {relpath!r} is outside the output directory"
+            raise ValueError(msg)
 
 
 def _load_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
@@ -50,9 +58,6 @@ def compile_documents(
     project_name: str = "umf_pipeline",
 ) -> dict[str, Any]:
     """Compile canonical UMF 0.10.0 documents into deterministic SQL, dbt, and quality files."""
-    out_root = Path(output_dir)
-    out_root.mkdir(parents=True, exist_ok=True)
-
     specs, plan = parse_documents(documents)
     specs_by_node = {spec.node_id: spec for spec in specs}
     ordered_ids = plan.topological_order()
@@ -90,6 +95,9 @@ def compile_documents(
     )
     for relpath, text in ldp_project.files.items():
         pending_files[f"ldp/{relpath}"] = text
+
+    out_root = Path(output_dir)
+    _check_contained(out_root, [*pending_files, "manifest.json"])
 
     file_records: dict[str, dict[str, Any]] = {}
     for relpath in sorted(pending_files):

@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from umf_quality import (
     Expectation,
@@ -477,3 +480,25 @@ def test_primary_key_gets_not_null_even_when_field_is_nullable(tmp_path: Path) -
     assert tier.startswith("        data_tests:\n          - accepted_values:")
     assert tier.endswith("          - unique")
     assert "not_null" not in tier
+
+
+@pytest.mark.parametrize("setting", ["nodeId", "tableName"])
+def test_output_names_stay_inside_the_output_directory(tmp_path: Path, setting: str) -> None:
+    doc: Any = _orders_doc()
+    ext = doc["modules"][0]["extensions"]["umf.transform"]
+    target = ext if setting == "nodeId" else ext["output"]
+    target[setting] = "../../orders"
+    with pytest.raises(ValueError, match=rf"commerce\.orders.*{setting}.*\.\./\.\./orders"):
+        compile_documents([doc], tmp_path / "a" / "b", project_name="commerce_pipe")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_output_paths_must_resolve_inside_the_output_directory(tmp_path: Path) -> None:
+    out, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    out.mkdir()
+    elsewhere.mkdir()
+    (out / "sql").symlink_to(elsewhere)
+    with pytest.raises(ValueError, match="outside the output directory"):
+        compile_documents([_orders_doc()], out, project_name="commerce_pipe")
+    assert list(elsewhere.iterdir()) == []
+    assert [p.name for p in out.iterdir()] == ["sql"]
