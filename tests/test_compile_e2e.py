@@ -520,6 +520,19 @@ def test_invalid_decimal_facets_are_refused(precision: Any, scale: Any) -> None:
         sql_type_for(col)
 
 
+@pytest.mark.parametrize("position", [1, 2])
+@pytest.mark.parametrize("facets", [{"precision": 99}, {"precision": "x"}, {"scale": 20}])
+def test_invalid_decimal_facets_are_refused_where_no_cast_is_rendered(
+    tmp_path: Path, position: int, facets: dict[str, Any]
+) -> None:
+    docs: list[Any] = [_customers_doc(), _orders_doc(), _customer_order_summary_doc()]
+    column = docs[position]["modules"][0]["elements"][2]
+    column.update({"scalarType": "decimal", "facets": facets})
+    column["extensions"] = {"umf.transform": {"expression": "1.5"}}
+    with pytest.raises(ValueError, match=f"column '{column['name']}'"):
+        compile_documents(docs, tmp_path, project_name="commerce_pipe")
+
+
 def test_valid_decimal_facets_render() -> None:
     assert sql_type_for(ColumnTransform("total", "decimal", precision=10, scale=2)) == (
         "DECIMAL(10, 2)"

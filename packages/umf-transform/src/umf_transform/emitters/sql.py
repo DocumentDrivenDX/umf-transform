@@ -63,12 +63,12 @@ def _temporal_formats(col: ColumnTransform) -> list[str]:
 def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> str:
     """Build deterministic SQL cast expression for one column."""
     src = col.source_column or col.name
+    target_type = sql_type_for(col)
     if col.expression:
         return col.expression
     formats = _temporal_formats(col)
     if formats:
         return _temporal_cast_sql(src, col.scalar_type, formats)
-    target_type = sql_type_for(col)
     if source_kind in _TYPED_SOURCE_KINDS:
         return f"CAST({src} AS {target_type})"
     return f"TRY_CAST({src} AS {target_type})"
@@ -178,13 +178,14 @@ def _resolved_relation(ref: str, original: str, alias: str | None) -> str:
 
 def _curated_cast_sql(col: ColumnTransform, expr: str) -> str:
     """Cast *expr* to the declared type, or keep it where a cast would lose or change data."""
+    target_type = sql_type_for(col)
     unsized_decimal = col.scalar_type == "decimal" and None in (col.precision, col.scale)
     if not col.type_declared or col.scalar_type == "time" or unsized_decimal:
         return expr
     formats = _temporal_formats(col)
     if formats:
         return _temporal_cast_sql(expr, col.scalar_type, formats)
-    return f"CAST({expr} AS {sql_type_for(col)})"
+    return f"CAST({expr} AS {target_type})"
 
 
 def render_curated_select_sql(
