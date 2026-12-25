@@ -71,6 +71,8 @@ def _timestamp(value: Any) -> datetime.datetime:
         return value
     if isinstance(value, datetime.date):
         return datetime.datetime.combine(value, datetime.time())
+    if re.search(r"[.,]\d{6}\d*[1-9]", value):
+        raise ValueError(value)
     return naive_utc(datetime.datetime.fromisoformat(value))
 
 

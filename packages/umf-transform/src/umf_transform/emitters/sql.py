@@ -109,7 +109,7 @@ def raw_column_types(spec: TableTransformSpec) -> list[list[str]] | None:
         name = _raw_column_name(col, spec.source.relation)
         if col.expression or not col.type_declared or not name or name.casefold() in provenance:
             continue
-        found.append([name, "STRING" if _temporal_formats(col) else sql_type_for(col)])
+        found.append([name, sql_type_for(col)])
     return found
 
 

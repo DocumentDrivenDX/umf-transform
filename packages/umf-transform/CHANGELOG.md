@@ -11,7 +11,7 @@
 
 ### Changed: input columns take their type from the document
 
-- The type of a raw column no longer depends on the other rows of its batch. From a text source (every source kind except `parquet`, `delta` and `table`) every raw column is text, also for Python values, as from a file: Decimal values load exactly instead of through a float, a string key fed Decimal `5` and `5.0` is now two rows, and an expression that needs a number must cast the column itself. From a typed source a raw column has the declared type of the model column it feeds; a value that type cannot hold, digits beyond its scale included, fails the run and names the column, as does a raw column declared with two types. A Decimal in a column of a typed source that no model column declares is refused: declare it as decimal with precision and scale. A timestamp with a time zone is converted to UTC. `SqlEngine.register_rows` takes the raw column types as a third argument and registers every column as text without it, and the manifest has a new `raw_types` key: recompile artifacts made by an earlier version.
+- The type of a raw column no longer depends on the other rows of its batch. From a text source (every source kind except `parquet`, `delta` and `table`) every raw column is text, also for Python values, as from a file: Decimal values load exactly instead of through a float, a string key fed Decimal `5` and `5.0` is now two rows, and an expression that needs a number must cast the column itself. From a typed source a raw column has the declared type of the model column it feeds, also when that column has a `castFormat`; a value that type cannot hold, digits beyond its scale and date text in another pattern than ISO 8601 included, fails the run and names the column, as does a raw column declared with two types. A Decimal in a column of a typed source that no model column declares is refused: declare it as decimal with precision and scale. A timestamp with a time zone is converted to UTC. `SqlEngine.register_rows` takes the raw column types as a third argument and registers every column as text without it, and the manifest has a new `raw_types` key: recompile artifacts made by an earlier version.
 
 ### Compile, quality gates and values
 
@@ -31,7 +31,7 @@
 ### Gold columns take their declared type
 
 - Curated and gold projections in the SQL, dbt and LDP output cast each column to its declared type. A value that cannot be converted fails the run (on Spark this needs ANSI mode, the default since Spark 4). A fractional value in a column declared integer is converted to an integer: Spark truncates it, DuckDB rounds it.
-- A date or timestamp column with `castFormat` or `fallbackFormats` is parsed with those patterns, as in ingested models: a value that matches none of them becomes NULL. These patterns are for text input: remove them from a gold column whose upstream column is already a date or timestamp.
+- A date or timestamp column with `castFormat` or `fallbackFormats` is parsed with those patterns, as in ingested models: a value that matches none of them becomes NULL. These patterns are for text input: a value that is already a date or timestamp is kept, on DuckDB as on Spark.
 - Not cast: a decimal without both `precision` and `scale`, a `time` column, and a field without `scalarType`.
 
 ### Dependencies by module id

@@ -20,6 +20,10 @@ from umf_transform.provenance import read_delimited_file
 from umf_transform.sql_runtime import DuckDbEngine
 
 MONEY = {"scalarType": "decimal", "facets": {"precision": 21, "scale": 2}}
+US_DATE = {
+    "scalarType": "date",
+    "extensions": {"umf.transform": {"castFormat": "MM/dd/yyyy"}},
+}
 LONG = Decimal("12345678901234567.89")
 
 
@@ -160,7 +164,9 @@ def test_whole_numbers_then_fractions_load_into_a_decimal_column(
         ("boolean", 2),
         ("date", datetime.datetime(2026, 1, 1, 10)),
         ("date", "2026-01-01 10:00:00"),
+        ("date", "2026-01-01T00:00:00.0000001"),
         ("timestamp", "soon"),
+        ("timestamp", "2026-01-01T10:00:00.1234567"),
         ("timestamp", datetime.datetime.fromisoformat("9999-12-31T23:59:59-05:00")),
         ("binary", 5),
     ],
@@ -181,6 +187,11 @@ def test_typed_source_refuses_a_value_the_declared_type_cannot_hold(
         ("boolean", "No", False),
         ("date", "2026-01-01", datetime.date(2026, 1, 1)),
         ("date", "2026-01-01 00:00:00", datetime.date(2026, 1, 1)),
+        (
+            "timestamp",
+            "2026-01-01T10:00:00.1234560",
+            datetime.datetime(2026, 1, 1, 10, 0, 0, 123456),
+        ),
     ],
 )
 def test_typed_source_accepts_text_that_spells_a_value(
@@ -217,14 +228,21 @@ def test_typed_source_column_may_be_spelled_another_way(tmp_path: Path, source: 
     assert _load(tmp_path, [{"sku": "a", "price": LONG}])[0]["price"] == LONG
 
 
-def test_typed_source_column_with_a_cast_format_holds_text(tmp_path: Path) -> None:
-    sold = {
-        "scalarType": "date",
-        "extensions": {"umf.transform": {"castFormat": "MM/dd/yyyy"}},
-    }
+@pytest.mark.parametrize(
+    ("scalar_type", "value"),
+    [
+        ("date", datetime.date(2026, 1, 15)),
+        ("timestamp", datetime.datetime(2026, 1, 15, 10, 30)),
+    ],
+)
+def test_typed_source_column_with_a_cast_format_keeps_its_value(
+    tmp_path: Path, scalar_type: str, value: Any
+) -> None:
+    sold = {**US_DATE, "scalarType": scalar_type}
     compile_documents([_doc("parquet", sold=sold)], tmp_path)
-    rows = _load(tmp_path, [{"sku": "a", "sold": "01/15/2026"}])
-    assert rows[0]["sold"] == datetime.date(2026, 1, 15)
+    assert _load(tmp_path, [{"sku": "a", "sold": value}])[0]["sold"] == value
+    with pytest.raises(ValueError, match="column 'sold' is .* cannot hold '01/15/2026'"):
+        _load(tmp_path, [{"sku": "a", "sold": "01/15/2026"}])
 
 
 def test_raw_column_declared_with_two_types_is_refused(tmp_path: Path) -> None:
@@ -261,11 +279,18 @@ def test_spark_loads_a_decimal_from_a_backtick_quoted_column(
 @pytest.mark.apache_spark
 @pytest.mark.parametrize("kind", ["delimited", "parquet"])
 def test_spark_gets_the_same_input_types(tmp_path: Path, spark_session: Any, kind: str) -> None:
-    doc = _doc(kind, price=MONEY, label={"scalarType": "string"}, sold={"scalarType": "date"})
+    doc = _doc(
+        kind,
+        price=MONEY,
+        label={"scalarType": "string"},
+        sold={"scalarType": "date"},
+        shipped=US_DATE,
+    )
     compile_documents([doc], tmp_path)
+    day = datetime.date(2026, 1, 15)
     rows = [
-        {"sku": 5, "price": LONG, "label": Decimal("5.0"), "sold": datetime.date(2026, 1, 1)},
-        {"sku": True, "price": 7, "label": 5.0, "sold": None},
+        {"sku": 5, "price": LONG, "label": Decimal("5.0"), "sold": day, "shipped": day},
+        {"sku": True, "price": 7, "label": 5.0, "sold": None, "shipped": None},
     ]
     report = run_conformance_suite(
         tmp_path,

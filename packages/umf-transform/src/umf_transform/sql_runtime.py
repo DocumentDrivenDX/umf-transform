@@ -254,14 +254,26 @@ def _split_call_args(sql: str, open_paren_idx: int) -> tuple[list[str], int]:
 
 
 def _adapt_temporal_call(fn_name: str, args: list[str]) -> str:
-    """Translate ``TRY_TO_DATE`` / ``TRY_TO_TIMESTAMP`` into DuckDB SQL."""
+    """Translate ``TRY_TO_DATE`` / ``TRY_TO_TIMESTAMP`` into DuckDB SQL.
+
+    Like Spark, a value that is already a date or timestamp is kept whatever the
+    pattern. It is cast through text because DuckDB binds that branch for every type.
+    """
     is_date = fn_name.upper() == "TRY_TO_DATE"
+    target_type = "DATE" if is_date else "TIMESTAMP"
     expr = adapt_sql_for_duckdb(args[0]) if args else ""
     if len(args) == 1:
-        target_type = "DATE" if is_date else "TIMESTAMP"
         return f"TRY_CAST({expr} AS {target_type})"
 
-    raw_fmt = args[1].strip()
+    return (
+        f"CASE WHEN typeof({expr}) IN ('DATE', 'TIMESTAMP') "
+        f"THEN TRY_CAST(CAST({expr} AS VARCHAR) AS {target_type}) "
+        f"ELSE {_parse_temporal_sql(expr, args[1].strip(), is_date=is_date)} END"
+    )
+
+
+def _parse_temporal_sql(expr: str, raw_fmt: str, *, is_date: bool) -> str:
+    """DuckDB SQL that parses the text of *expr* with the Spark pattern literal *raw_fmt*."""
     if len(raw_fmt) >= 2 and raw_fmt[0] == "'" and raw_fmt[-1] == "'":
         inner = raw_fmt[1:-1].replace("''", "'")
         converted, has_zone = _spark_format_to_strptime(inner)
