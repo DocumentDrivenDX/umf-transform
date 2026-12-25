@@ -91,17 +91,18 @@ def _files(root: Path) -> dict[str, str]:
             "column 'label': derivation.survivorship.strategy",
             "'coalesce'",
         ),
-        (_doc(_merge(keyFields=["item_id"])), "ingestion.keyFields", "['item_id']"),
+        (_doc(_merge(keyFields=["f1"])), "ingestion.keyFields", "['f1']"),
+        (
+            _doc(_merge(keyFields=["item_id", "region"])),
+            "ingestion.keyFields",
+            "['item_id', 'region']",
+        ),
         (
             _doc(_merge(exclusionRules=["label = 'void'"])),
             "ingestion.exclusionRules",
             "label = 'void'",
         ),
-        (
-            _doc(_merge(postUpsertRules=[{"rule": "recount"}])),
-            "ingestion.postUpsertRules",
-            "[{'rule': 'recount'}]",
-        ),
+        (_doc(_merge(postUpsertRules=[])), "ingestion.postUpsertRules", "[]"),
     ],
 )
 def test_uncompiled_field_is_refused_without_output(
@@ -132,7 +133,7 @@ def test_strategy_of_a_spec_built_in_code_is_refused() -> None:
 
 
 def test_key_fields_naming_the_primary_key_change_nothing(tmp_path: Path) -> None:
-    key_fields = ["region", {"module": "items", "element": "f1"}]
+    key_fields = ["f2", {"module": "items", "element": "f1"}]
     compile_documents([_doc(_merge())], tmp_path / "without", project_name="p")
     compile_documents([_doc(_merge(keyFields=key_fields))], tmp_path / "with", project_name="p")
 

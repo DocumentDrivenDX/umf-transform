@@ -67,7 +67,7 @@ def _refuse_not_compiled(spec: TableTransformSpec) -> None:
         if survivorship.strategy.lower() not in compiled:
             found.append(
                 f"survivorship.strategy {survivorship.strategy!r} is not compiled "
-                f"for a {spec.role.value} table"
+                f"in stage {spec.role.value}"
             )
         for name, value in (
             ("partitionBy", survivorship.partition_by),

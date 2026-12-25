@@ -390,19 +390,17 @@ def _parse_survivorship(ext: Mapping[str, Any]) -> SurvivorshipSpec | None:
     )
 
 
-def _key_field_name(ref: Any, module: Mapping[str, Any]) -> str:
-    if isinstance(ref, Mapping):
-        if ref.get("module") != module["id"]:
-            return str(ref)
-        ref = ref.get("element")
-    for elem in module.get("elements") or []:
-        if isinstance(elem, Mapping) and elem.get("id") == ref:
-            return str(elem.get("name") or ref)
+def _key_field_id(ref: Any, module_id: Any) -> str:
+    if isinstance(ref, Mapping) and ref.get("module") == module_id:
+        return str(ref.get("element"))
     return str(ref)
 
 
 def _ingestion_not_compiled(
-    ext: Mapping[str, Any], module: Mapping[str, Any], primary_key: Sequence[str]
+    ext: Mapping[str, Any],
+    module_id: Any,
+    fields: Sequence[Mapping[str, Any]],
+    primary_key: Sequence[str],
 ) -> list[str]:
     raw = ext.get("ingestion")
     ingestion = raw if isinstance(raw, Mapping) else {}
@@ -410,13 +408,14 @@ def _ingestion_not_compiled(
     key_fields = ingestion.get("keyFields")
     if key_fields is not None:
         refs = key_fields if isinstance(key_fields, list | tuple) else [key_fields]
-        if sorted(_key_field_name(ref, module) for ref in refs) != sorted(primary_key):
+        key_ids = [str(f["id"]) for f in fields if str(f.get("name") or f["id"]) in primary_key]
+        if sorted(_key_field_id(ref, module_id) for ref in refs) != sorted(key_ids):
             found.append(
-                f"ingestion.keyFields {key_fields!r} differs from the primary key "
-                f"{list(primary_key)!r}, which is the merge key"
+                f"ingestion.keyFields {key_fields!r} differs from the field ids of the "
+                f"primary key {key_ids!r}, which is the merge key"
             )
     for name in ("exclusionRules", "postUpsertRules"):
-        if ingestion.get(name):
+        if name in ingestion:
             found.append(f"ingestion.{name} {ingestion[name]!r} is not compiled")
     return found
 
@@ -502,7 +501,7 @@ def parse_transform_document(
         materialization=str(ext.get("materialization") or "table").lower(),
         not_compiled=(
             *_column_survivorship_not_compiled(fields),
-            *_ingestion_not_compiled(ext, module, primary_key),
+            *_ingestion_not_compiled(ext, module["id"], fields, primary_key),
         ),
         document=doc,
     )
