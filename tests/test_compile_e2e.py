@@ -438,13 +438,13 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
 
 DEFAULT_OUTPUT_DIGESTS = {
     "dbt/dbt_project.yml": "b8430393c82ebd08",
-    "dbt/models/gold_customer_order_summary.sql": "ec68d8c8522faee5",
+    "dbt/models/gold_customer_order_summary.sql": "bcb0eb3607c97bd0",
     "dbt/models/ingested_customers.sql": "d2821afd20c06be7",
     "dbt/models/ingested_orders.sql": "6cf7bc3ec088510b",
     "dbt/models/schema.yml": "5d603514c7c33a40",
     "dbt/models/sources.yml": "bc43a8ab6ededc2f",
     "ldp/pipeline.json": "a1b444b987e51b42",
-    "ldp/sql/gold_customer_order_summary.sql": "f76063fdd2f2e628",
+    "ldp/sql/gold_customer_order_summary.sql": "4da25d99affeacf1",
     "ldp/sql/ingested_customers.sql": "4ea4c135e64ff45f",
     "ldp/sql/ingested_orders.sql": "cba96f04673b22a6",
     "quality/customer_order_summary.gx.json": "88720688d2065cb2",
@@ -453,7 +453,7 @@ DEFAULT_OUTPUT_DIGESTS = {
     "quality/customers.json": "de40c651dab54718",
     "quality/orders.gx.json": "92ec2bfd3332251c",
     "quality/orders.json": "8779ef5bc84248cf",
-    "sql/gold_customer_order_summary.sql": "540ff32d51f1bc63",
+    "sql/gold_customer_order_summary.sql": "4bb7cc19c89b3de3",
     "sql/ingested_customers.sql": "a46623743074901a",
     "sql/ingested_orders.sql": "c4bdb046d0ba25c0",
 }
@@ -622,7 +622,7 @@ def test_gold_source_relation_is_a_model_only_under_its_exact_node_id(
     settings["source"] = {"kind": "delimited", "relation": relation}
     docs = [_customers_doc(), _orders_doc(), gold]
     for ordered in (docs, docs[::-1]):
-        manifest = compile_documents(ordered, tmp_path, project_name="commerce_pipe")
+        manifest = compile_documents(ordered, tmp_path, outputs=("sql", "dbt", "quality"))
         nodes = {node["node_id"]: node for node in manifest["nodes"]}
         assert nodes["ingested_orders"]["role"] == "ingested"
         assert nodes["gold_customer_order_summary"]["depends_on"] == [
@@ -651,7 +651,7 @@ def test_gold_without_a_base_table_selects_from_its_first_dependency(
         del settings["joins"]
     settings["dependencies"] = dependencies
     settings["source"] = {"kind": "table", "relation": relation}
-    compile_documents([_orders_doc(), _customers_doc(), gold], tmp_path)
+    compile_documents([_orders_doc(), _customers_doc("overwrite"), gold], tmp_path)
     for folder, expected in (
         ("sql", f"ingested_{base}"),
         ("dbt/models", f"{{{{ ref('ingested_{base}') }}}}"),
@@ -684,13 +684,13 @@ def test_uncompiled_gold_derivation_without_an_expression_is_refused(
         **derivation,
         "expression": "COUNT(o.order_id)",
     }
-    compile_documents(docs, tmp_path, project_name="commerce_pipe")
+    compile_documents(docs, tmp_path, outputs=("sql",))
     gold_sql = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
     assert "CAST(COUNT(o.order_id) AS BIGINT) AS order_count" in gold_sql
 
 
 def _cust_module_doc() -> dict[str, Any]:
-    text = json.dumps(_customers_doc()).replace('"module": "customers"', '"module": "cust"')
+    text = json.dumps(_customers_doc("overwrite")).replace('"module": "customers"', '"module": "cust"')
     doc = json.loads(text)
     doc["modules"][0]["id"] = "cust"
     return doc

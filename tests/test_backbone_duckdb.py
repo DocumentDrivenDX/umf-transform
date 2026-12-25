@@ -544,7 +544,7 @@ def test_custom_node_id_runs_beside_its_table_name(
     ext["nodeId"] = "crm"
     ext["source"] = {"relation": relation}
     ext["ingestion"] = {"mode": mode}
-    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+    compile_documents([doc], tmp_path, outputs=("sql", "quality"))
     rows = [
         {**row, "meta_source_checksum": "h1"} for row in _raw_commerce_inputs()["raw_customers"]
     ]
@@ -599,6 +599,22 @@ def test_manifest_without_a_quality_suite_is_refused(tmp_path: Path, missing: st
         run_committed_artifacts(tmp_path, _raw_commerce_inputs())
 
 
+@pytest.mark.parametrize(
+    ("outputs", "error"),
+    [
+        (("sql",), r"manifest lists no 'quality/orders\.json'; recompile the documents"),
+        (("sql", "quality"), r"ingested quality check failed.*between\(total_cents\)"),
+    ],
+)
+def test_run_needs_the_quality_output(tmp_path: Path, outputs: tuple[str, ...], error: str) -> None:
+    pytest.importorskip("duckdb")
+    compile_documents([_orders_doc()], tmp_path, outputs=outputs)
+    orders = _raw_commerce_inputs()["raw_orders"]
+    orders[0]["total_cents"] = "-50"
+    with pytest.raises(ValueError, match=error):
+        run_committed_artifacts(tmp_path, {"raw_orders": orders})
+
+
 def test_raw_gate_checks_the_source_column(tmp_path: Path) -> None:
     pytest.importorskip("duckdb")
     doc: Any = _customers_doc()
@@ -610,7 +626,7 @@ def test_raw_gate_checks_the_source_column(tmp_path: Path) -> None:
     by_id = {elem["id"]: elem for elem in module["elements"]}
     by_id["customer_id"]["extensions"] = {"umf.transform": {"sourceColumn": "cust_id"}}
     by_id["tier"]["extensions"] = {"umf.transform": {"expression": "LOWER(plan_name)"}}
-    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+    compile_documents([doc], tmp_path, outputs=("sql", "quality"))
 
     rows = [
         {"cust_id": "C-1", "plan_name": "Standard", "signup_date": "2026-01-15"},
