@@ -169,7 +169,7 @@ def test_ldp_and_dbt_quote_every_identifier(compiled: Path) -> None:
     ldp = _text(compiled, "ldp/sql/ingested_orders.sql")
     assert "CREATE OR REFRESH STREAMING TABLE `ingested_orders`" in ldp
     assert "CONSTRAINT `not_null_order_id` EXPECT (`order-id` IS NOT NULL)" in ldp
-    assert "FROM STREAM(LIVE.`raw orders`)" in ldp
+    assert "FROM STREAM(`raw orders`)" in ldp
     assert "LIVE.`ingested_orders` AS `orders`" in _text(compiled, "ldp/sql/gold_order copy.sql")
 
     dbt = _text(compiled, "dbt/models/ingested_orders.sql")
@@ -329,7 +329,7 @@ def test_dotted_relation_is_quoted_per_part_in_every_target(tmp_path: Path) -> N
     out = tmp_path / "c"
     compile_documents(_dotted_documents(), out, project_name="p")
     assert "FROM `memory`.`raw`.`orders`" in _text(out, "sql/ingested_orders.sql")
-    assert "FROM LIVE.`memory`.`raw`.`orders`" in _text(out, "ldp/sql/ingested_orders.sql")
+    assert "FROM `memory`.`raw`.`orders`" in _text(out, "ldp/sql/ingested_orders.sql")
     assert "{{ source('raw', 'memory.raw.orders') }}" in _text(
         out, "dbt/models/ingested_orders.sql"
     )

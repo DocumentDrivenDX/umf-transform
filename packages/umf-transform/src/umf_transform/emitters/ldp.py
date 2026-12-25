@@ -220,11 +220,16 @@ def _render_dataset_sql(
     by_node: Mapping[str, TableTransformSpec],
     by_table: Mapping[str, TableTransformSpec],
 ) -> tuple[str, str]:
+    external_relations = {
+        s.source.relation for s in by_node.values() if s.source is not None and s.source.external
+    }
     if spec.role == NodeRole.INGESTED:
         from_rel = spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
         is_streaming = spec.source is not None and spec.source.mode == "incremental"
         dataset_kind = "STREAMING TABLE" if is_streaming else "MATERIALIZED VIEW"
-        live_source = f"STREAM(LIVE.{qq(from_rel)})" if is_streaming else f"LIVE.{qq(from_rel)}"
+        is_external = spec.source is None or spec.source.external
+        relation_sql = qq(from_rel) if is_external else f"LIVE.{qq(from_rel)}"
+        live_source = f"STREAM({relation_sql})" if is_streaming else relation_sql
         select_sql = render_ingested_select_sql(spec, from_relation=live_source)
     else:
         dataset_kind = (
@@ -232,6 +237,8 @@ def _render_dataset_sql(
         )
 
         def resolve_live(dep: str) -> str:
+            if dep not in by_node and dep not in by_table and dep in external_relations:
+                return qq(dep)
             if dep in by_node:
                 return f"LIVE.{q(dep)}"
             if dep in by_table:

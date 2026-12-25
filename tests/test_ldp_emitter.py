@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
+from typing import Any
 
 from umf_quality.models import Expectation, ExpectationSuite, QualityStage, Severity
 from umf_transform.adapter import parse_documents
@@ -322,7 +323,7 @@ def test_emit_ldp_project_sql_manifest_and_determinism() -> None:
 
     cust_sql = out1.files["sql/ingested_customers.sql"]
     assert "CREATE OR REFRESH STREAMING TABLE `ingested_customers`" in cust_sql
-    assert "FROM STREAM(LIVE.`raw_customers`)" in cust_sql
+    assert "FROM STREAM(`raw_customers`)" in cust_sql
     assert "CONSTRAINT `not_null_customer_id` EXPECT (`customer_id` IS NOT NULL)" in cust_sql
     assert (
         "CONSTRAINT `in_set_tier` EXPECT (`tier` IS NULL OR `tier` IN ('standard', 'preferred', 'enterprise'))"
@@ -335,7 +336,7 @@ def test_emit_ldp_project_sql_manifest_and_determinism() -> None:
 
     orders_sql = out1.files["sql/ingested_orders.sql"]
     assert "CREATE OR REFRESH MATERIALIZED VIEW `ingested_orders`" in orders_sql
-    assert "FROM LIVE.`raw_orders`" in orders_sql
+    assert "FROM `raw_orders`" in orders_sql
     assert (
         "CONSTRAINT `between_total_cents` EXPECT (`total_cents` IS NULL OR (`total_cents` > 0 AND `total_cents` <= 500000))"
         in orders_sql
@@ -346,6 +347,37 @@ def test_emit_ldp_project_sql_manifest_and_determinism() -> None:
     assert "CAST(COUNT(o.order_id) AS BIGINT) AS `order_count`" in gold_sql
     assert "FROM LIVE.`ingested_customers` AS `c`" in gold_sql
     assert "LEFT JOIN LIVE.`ingested_orders` AS `o` ON c.customer_id = o.customer_id" in gold_sql
+
+
+def _ingested_sql(relation: str, *, external: bool | None, mode: str = "overwrite") -> str:
+    source: dict[str, object] = {"kind": "delimited", "relation": relation}
+    if external is not None:
+        source["external"] = external
+    docs: list[Any] = _commerce_documents()
+    transform = docs[1]["modules"][0]["extensions"]["umf.transform"]
+    transform["source"] = source
+    transform["ingestion"] = {"mode": mode}
+    specs, plan = parse_documents(docs)
+    out = emit_ldp_project(specs, plan, pipeline_name="p", catalog="c", schema="s")
+    return out.files["sql/ingested_orders.sql"]
+
+
+def test_external_dotted_relation_is_read_by_its_own_quoted_name() -> None:
+    for external in (None, True):
+        sql = _ingested_sql("main.raw.orders", external=external)
+        assert "FROM `main`.`raw`.`orders`" in sql
+        assert "LIVE" not in sql
+    streaming = _ingested_sql("main.raw.orders", external=True, mode="incremental")
+    assert "FROM STREAM(`main`.`raw`.`orders`)" in streaming
+    assert "LIVE" not in streaming
+
+
+def test_pipeline_relation_and_dependencies_keep_live() -> None:
+    sql = _ingested_sql("raw_orders", external=False)
+    assert "FROM LIVE.`raw_orders`" in sql
+    assert "FROM STREAM(LIVE.`raw_orders`)" in _ingested_sql(
+        "raw_orders", external=False, mode="incremental"
+    )
 
 
 def test_emit_ldp_project_with_custom_suites_and_drop_row() -> None:

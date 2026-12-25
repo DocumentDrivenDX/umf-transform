@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### LDP external sources
+
+- The LDP output reads a source with `external` true (the default) by its own name, quoted per part (`FROM `main`.`raw`.`orders``, or `STREAM(...)` for incremental loads), not through `LIVE.`. A source with `external: false` and every dependency on a node in the pipeline keep the `LIVE.` prefix.
+
 ### Append and merge loads
 
 - `run_committed_artifacts` loads `append` and `merge` models into an existing target, on DuckDB only and in one transaction. Nothing is deleted. A new model column is added; a removed or retyped one is refused.
