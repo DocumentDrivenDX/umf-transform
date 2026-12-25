@@ -49,6 +49,10 @@
 
 - Compile now refuses, naming the table, the field and the value: a whole-record `survivorship.strategy` other than `coalesce` and `first_non_null`, whole-record `survivorship.partitionBy`, `orderBy` and `priorityOrder`, any whole-record survivorship on an ingested table, any column-level `derivation.survivorship`, `ingestion.mode` on a gold or intermediate table without a `source` mapping, `ingestion.keyFields` that are not the field ids of the primary key, and `ingestion.exclusionRules` and `ingestion.postUpsertRules`. A field that is present but empty is refused too. These were accepted and ignored before.
 
+### Fixed
+
+- An ingested model with a custom `nodeId` runs again when its `output.tableName` needs quoting, differs only by case from its `nodeId` or source relation, or is also the name of a raw input.
+
 ### Excel review
 
 `export-excel` writes a workbook that keeps the whole document (review format 4), and `import-excel` applies only the cells and rows that changed. Workbooks written by 0.1.0a1 still import as before.

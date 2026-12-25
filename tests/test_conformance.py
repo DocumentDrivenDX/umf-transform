@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from umf_transform.backbone import run_committed_artifacts
 from umf_transform.compile import compile_documents
 from umf_transform.conformance import (
     ConformanceReport,
@@ -435,6 +436,39 @@ def test_run_conformance_suite_end_to_end(commerce_artifacts: Path, spark_sessio
         {"customer_id": "C-2", "tier": "standard", "signup_date": datetime.date(2026, 2, 20)},
     ]
     assert {v for r in rows for k, v in r.items() if k.startswith("meta_")} == {None}
+
+
+@pytest.mark.apache_spark
+@pytest.mark.parametrize(
+    ("table", "node_id", "relation", "extra_input"),
+    [
+        ("my-customers", "crm", "raw_customers", None),
+        ("order", "crm", "raw_customers", None),
+        ("Customers", "customers", "raw_customers", None),
+        ("Customers", "crm", "customers", None),
+        ("customers", "crm", "raw_customers", "customers"),
+    ],
+)
+def test_ingested_model_runs_with_any_table_name(
+    tmp_path: Path,
+    spark_session: Any,
+    table: str,
+    node_id: str,
+    relation: str,
+    extra_input: str | None,
+) -> None:
+    doc: Any = _commerce_customers_doc()
+    ext = doc["modules"][0]["extensions"]["umf.transform"]
+    ext |= {"nodeId": node_id, "output": {"tableName": table}, "source": {"relation": relation}}
+    compile_documents([doc], tmp_path)
+    rows = _raw_commerce_inputs()["raw_customers"]
+    inputs = {relation: rows} | ({extra_input: rows[:1]} if extra_input else {})
+    spark = SparkSqlEngine(spark_session, use_temp_views=True)
+    for engine, name in ((DuckDbEngine(), table), (spark, f"`{table}`")):
+        model = run_committed_artifacts(tmp_path, inputs, engine=engine).table_rows[node_id]
+        assert len(model) == len(rows)
+        if table.casefold() not in {node_id, relation}:
+            assert engine.fetch_rows(name) == model
 
 
 def test_conformance_suite_reports_divergence_after_quality_failure(

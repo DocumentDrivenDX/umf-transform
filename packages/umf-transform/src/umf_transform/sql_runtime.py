@@ -291,7 +291,7 @@ def _map_raise_error(chunk: str) -> str:
 
 
 def adapt_sql_for_duckdb(sql: str) -> str:
-    """Normalize emitted SQL into DuckDB-compatible SQL outside quotes and comments."""
+    """Normalize emitted SQL into DuckDB-compatible SQL, with backtick identifiers double-quoted."""
     out: list[str] = []
     plain_start = 0
     idx = 0
@@ -311,7 +311,8 @@ def adapt_sql_for_duckdb(sql: str) -> str:
                     else _scan_block_comment(sql, idx)
                 )
             )
-            out.append(sql[idx:end_idx])
+            token = sql[idx:end_idx]
+            out.append(_quote_ident(token[1:-1].replace("``", "`")) if ch == "`" else token)
             idx = end_idx
             plain_start = idx
             continue
