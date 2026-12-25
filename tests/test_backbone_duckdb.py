@@ -9,6 +9,7 @@ import ast
 import datetime
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -552,3 +553,30 @@ def test_cli_compile_verify_and_validate_smoke(
     target = out_dir / "sql/ingested_orders.sql"
     target.write_text("-- tampered\n", encoding="utf-8")
     assert cli.main(["verify", str(out_dir)]) == 1
+
+
+def test_custom_node_id_keeps_its_quality_suite(tmp_path: Path) -> None:
+    pytest.importorskip("duckdb")
+    doc: Any = _customers_doc()
+    doc["modules"][0]["extensions"]["umf.transform"]["nodeId"] = "crm_contacts"
+    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+    rows = _raw_commerce_inputs()["raw_customers"]
+    rows[0]["signup_date"] = None
+    with pytest.raises(ValueError, match=r"not_be_null\(signup_date\)"):
+        run_committed_artifacts(tmp_path, {"raw_customers": rows})
+
+
+@pytest.mark.parametrize("missing", ["table_name", "suite"])
+def test_manifest_without_a_quality_suite_is_refused(tmp_path: Path, missing: str) -> None:
+    pytest.importorskip("duckdb")
+    compile_documents([_customers_doc()], tmp_path, project_name="commerce_pipe")
+    path = tmp_path / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if missing == "suite":
+        del manifest["files"]["quality/customers.json"]
+    else:
+        for node in manifest["nodes"]:
+            node.pop("table_name", None)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="recompile"):
+        run_committed_artifacts(tmp_path, _raw_commerce_inputs())

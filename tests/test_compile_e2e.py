@@ -521,3 +521,22 @@ def test_valid_decimal_facets_render() -> None:
         "DECIMAL(10, 2)"
     )
     assert sql_type_for(ColumnTransform("total", "decimal")) == "DECIMAL(18, 2)"
+
+
+@pytest.mark.parametrize(
+    ("setting", "first", "second"),
+    [
+        ("tableName", "orders", "orders"),
+        ("tableName", "orders", "Orders"),
+        ("nodeId", "orders_model", "orders_model"),
+    ],
+)
+def test_shared_model_names_are_refused(
+    tmp_path: Path, setting: str, first: str, second: str
+) -> None:
+    docs: list[Any] = [_orders_doc(), _customers_doc()]
+    for doc, name in zip(docs, (first, second), strict=True):
+        ext = doc["modules"][0]["extensions"]["umf.transform"]
+        (ext if setting == "nodeId" else ext["output"])[setting] = name
+    with pytest.raises(ValueError, match=rf"commerce\.orders.*commerce\.customers.*{setting}"):
+        compile_documents(docs, tmp_path / "out", project_name="commerce_pipe")

@@ -32,23 +32,25 @@ def _check_contained(out_root: Path, relpaths: Iterable[str]) -> None:
             raise ValueError(msg)
 
 
-def _load_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
-    if spec is None or spec.source is None or spec.source.mode not in {"incremental", "append"}:
+def _spec_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
+    if spec is None:
         return {}
+    entry: dict[str, Any] = {"table_name": spec.table_name}
+    if spec.source is None or spec.source.mode not in {"incremental", "append"}:
+        return entry
     merge = spec.source.mode == "incremental"
     has_expression = any(col.expression for col in spec.columns)
-    return {
-        "load": {
-            "mode": "merge" if merge else "append",
-            "keys": list(spec.primary_key) if merge else [],
-            "order_by": ", ".join(e.sql() for e in spec.source.order_by),
-            "order_columns": [e.column for e in spec.source.order_by],
-            "model_columns": [col.name for col in spec.columns],
-            "source_columns": None
-            if has_expression
-            else [col.source_column or col.name for col in spec.columns],
-        }
+    entry["load"] = {
+        "mode": "merge" if merge else "append",
+        "keys": list(spec.primary_key) if merge else [],
+        "order_by": ", ".join(e.sql() for e in spec.source.order_by),
+        "order_columns": [e.column for e in spec.source.order_by],
+        "model_columns": [col.name for col in spec.columns],
+        "source_columns": None
+        if has_expression
+        else [col.source_column or col.name for col in spec.columns],
     }
+    return entry
 
 
 def compile_documents(
@@ -114,7 +116,7 @@ def compile_documents(
                 "role": plan.nodes[nid].role.value,
                 "depends_on": sorted(plan.nodes[nid].depends_on),
                 "fanout": plan.fanout(nid),
-                **_load_entry(specs_by_node.get(nid)),
+                **_spec_entry(specs_by_node.get(nid)),
             }
             for nid in ordered_ids
         ],

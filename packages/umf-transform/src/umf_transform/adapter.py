@@ -484,8 +484,23 @@ def _resolve_dependency(
     raise ValueError(msg)
 
 
+def _reject_shared_names(specs: Sequence[TableTransformSpec]) -> None:
+    for label, attr in (("tableName", "table_name"), ("nodeId", "node_id")):
+        seen: dict[str, TableTransformSpec] = {}
+        for spec in specs:
+            name = getattr(spec, attr)
+            other = seen.setdefault(name.casefold(), spec)
+            if other is not spec:
+                msg = (
+                    f"documents {other.document_id!r} and {spec.document_id!r} share "
+                    f"{label} {name!r} (compared without case)"
+                )
+                raise ValueError(msg)
+
+
 def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
     """Build and cycle-check a :class:`LogicalPlan` from parsed table specs."""
+    _reject_shared_names(specs)
     plan = LogicalPlan()
     by_node = {spec.node_id: spec for spec in specs}
     by_table = {spec.table_name: spec for spec in specs}
