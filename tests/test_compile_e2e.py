@@ -690,7 +690,9 @@ def test_uncompiled_gold_derivation_without_an_expression_is_refused(
 
 
 def _cust_module_doc() -> dict[str, Any]:
-    text = json.dumps(_customers_doc("overwrite")).replace('"module": "customers"', '"module": "cust"')
+    text = json.dumps(_customers_doc("overwrite")).replace(
+        '"module": "customers"', '"module": "cust"'
+    )
     doc = json.loads(text)
     doc["modules"][0]["id"] = "cust"
     return doc
