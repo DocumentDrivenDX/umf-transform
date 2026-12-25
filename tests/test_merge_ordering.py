@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -258,10 +259,14 @@ def test_dbt_checks_empty_string_keys_and_unordered_batches(tmp_path: Path) -> N
 LDP_REFUSED = r"\(ldp\) .* mode merge, .* items; choose the outputs without ldp"
 
 
-def test_default_outputs_refuse_merge_tables(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=LDP_REFUSED):
-        compile_documents([_doc(["seen_at"])], tmp_path / "c")
-    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+def test_default_outputs_refuse_merge_tables(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    doc = tmp_path / "items.json"
+    doc.write_text(json.dumps(_doc(["seen_at"])), encoding="utf-8")
+    assert cli.main(["compile", str(doc), "--out", str(tmp_path / "c")]) == 1
+    assert re.match(f"error: .*{LDP_REFUSED}", capsys.readouterr().err)
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == [doc]
 
 
 def test_ldp_emitter_refuses_merge_tables() -> None:

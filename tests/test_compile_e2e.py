@@ -432,6 +432,7 @@ def test_compile_e2e_emits_ldp_and_gx_suites(tmp_path: Path) -> None:
     out_dir = tmp_path / "artifacts"
     manifest = compile_documents(docs, out_dir, project_name="commerce_pipe")
 
+    assert {path.split("/")[0] for path in manifest["files"]} == {"sql", "dbt", "quality", "ldp"}
     assert "ldp/pipeline.json" in manifest["files"]
     ldp_orders = (out_dir / "ldp/sql/ingested_orders.sql").read_text(encoding="utf-8")
     assert "CREATE OR REFRESH" in ldp_orders

@@ -104,7 +104,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=OUTPUTS,
         help=(
             "Outputs to write (default: all four). Tables with ingestion mode merge "
-            "have no ldp output: choose the others, for example sql dbt quality."
+            "have no ldp output: choose the others, for example sql dbt quality. "
+            "Existing files of outputs not chosen are left in --out: use a fresh directory."
         ),
     )
 
@@ -145,9 +146,14 @@ def _run_compile(args: argparse.Namespace) -> int:
         return 1
 
     out_dir = Path(args.out)
-    manifest = compile_documents(
-        paths, out_dir, project_name=args.project_name, outputs=args.outputs
-    )
+    try:
+        manifest = compile_documents(
+            paths, out_dir, project_name=args.project_name, outputs=args.outputs
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
     summary = {
         "status": "ok",
         "project_name": manifest["project_name"],
