@@ -58,6 +58,7 @@ Or via the `umf-transform` CLI:
 
 ```bash
 uv run umf-transform compile models/*.umf.json --out build/out
+uv run umf-transform compile models/*.umf.json --out build/out --outputs sql dbt quality  # needed with ingestion mode merge
 uv run umf-transform verify build/out
 uv run umf-transform validate models/orders.umf.json --data rows.json --stage ingested
 uv run umf-transform bootstrap --table orders --data rows.json --out orders.umf.json

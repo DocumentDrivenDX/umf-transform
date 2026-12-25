@@ -64,7 +64,7 @@ flowchart LR
 
 - **Direct SQL emitter (`emitters/sql.py`)**: builds raw-to-ingested cast expressions (honoring `castFormat` and `fallbackFormats` via `COALESCE(TRY_CAST/CAST(...))` patterns) and curated/gold derivation & survivorship SQL (`COALESCE`, joins, group-by, filters) directly from `TableTransformSpec` and `LogicalPlan`.
 - **dbt emitter (`emitters/dbt.py`)**: sibling emitter consuming `LogicalPlan`, `schema_facts`, `adapter`, and shared `emitters.sql` projection helpers to emit `dbt_project.yml`, `models/schema.yml` (with type-faithful `accepted_values` scalars, `relationships` tests, and `unique` tests for single-column record keys), and `models/<node_id>.sql` using `{{ source(...) }}` and `{{ ref(...) }}`.
-- **Databricks LDP emitter (`emitters/ldp.py`)**: sibling emitter producing `pipeline.json` and `ldp/sql/<node_id>.sql` with `CREATE OR REFRESH` datasets and inline `CONSTRAINT ... EXPECT (...) ON VIOLATION` clauses derived from each node's quality suite; it imports only core IR, adapter, shared SQL helpers, and `umf_quality`.
+- **Databricks LDP emitter (`emitters/ldp.py`)**: sibling emitter producing `pipeline.json` and `ldp/sql/<node_id>.sql` with `CREATE OR REFRESH` datasets and inline `CONSTRAINT ... EXPECT (...) ON VIOLATION` clauses derived from each node's quality suite; it imports only core IR, adapter, shared SQL helpers, and `umf_quality`. It refuses tables with ingestion mode `merge`.
 
 ## Connect-Safe Quality Router
 
@@ -76,7 +76,7 @@ flowchart LR
 
 ## Committed-Artifact Compile Spine
 
-`umf_transform.compile.compile_documents(documents, output_dir)`:
+`umf_transform.compile.compile_documents(documents, output_dir)` writes the outputs chosen with `outputs` (`sql`, `dbt`, `quality`, `ldp`; default all four):
 
 1. Parses all input documents via `adapter.parse_documents` and builds a validated, cycle-checked `LogicalPlan`.
 2. Emits deterministic `sql/<node_id>.sql` files in topological order.

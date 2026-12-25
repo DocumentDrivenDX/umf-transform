@@ -19,7 +19,7 @@ from umf_quality.evaluator import TabularQualityExecutor
 from umf_quality.yaml12 import safe_load_yaml12
 from umf_transform.backbone import verify_manifest_digests
 from umf_transform.bootstrap import bootstrap_from_rows
-from umf_transform.compile import compile_documents
+from umf_transform.compile import OUTPUTS, compile_documents
 from umf_transform.excel import export_umf_to_workbook, import_workbook_to_umf
 from umf_transform.legacy_tablespec import convert_legacy_tablespec_with_report
 
@@ -80,7 +80,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     compile_cmd = sub.add_parser(
         "compile",
-        help="Compile canonical UMF 0.10.0 documents into deterministic SQL, dbt, and quality files.",
+        help="Compile canonical UMF 0.10.0 documents into SQL, dbt, quality and Databricks LDP files.",
     )
     compile_cmd.add_argument(
         "input_paths",
@@ -96,6 +96,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--project-name",
         default="umf_pipeline",
         help="Project name recorded in manifest.json and dbt_project.yml.",
+    )
+    compile_cmd.add_argument(
+        "--outputs",
+        nargs="+",
+        choices=OUTPUTS,
+        default=OUTPUTS,
+        help=(
+            "Outputs to write (default: all four). Tables with ingestion mode merge "
+            "have no ldp output: choose the others, for example sql dbt quality."
+        ),
     )
 
     verify_cmd = sub.add_parser(
@@ -135,7 +145,9 @@ def _run_compile(args: argparse.Namespace) -> int:
         return 1
 
     out_dir = Path(args.out)
-    manifest = compile_documents(paths, out_dir, project_name=args.project_name)
+    manifest = compile_documents(
+        paths, out_dir, project_name=args.project_name, outputs=args.outputs
+    )
     summary = {
         "status": "ok",
         "project_name": manifest["project_name"],

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_merge_ordering import _doc, _field, _row
+from test_merge_ordering import MERGE_OUTPUTS, _doc, _field, _row
 
 from umf_transform.backbone import run_committed_artifacts
 from umf_transform.compile import compile_documents
@@ -31,7 +31,7 @@ def _stamp(rows: list[dict[str, Any]], checksum: str | None) -> list[dict[str, A
 
 def _compiled(tmp_path: Path, doc: dict[str, Any]) -> Path:
     out = tmp_path / "compiled"
-    compile_documents([doc], out, project_name="items_pipe")
+    compile_documents([doc], out, project_name="items_pipe", outputs=MERGE_OUTPUTS)
     return out
 
 

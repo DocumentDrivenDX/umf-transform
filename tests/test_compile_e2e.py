@@ -16,7 +16,7 @@ from umf_quality import (
 from umf_transform.compile import compile_documents
 
 
-def _customers_doc() -> dict[str, object]:
+def _customers_doc(mode: str = "merge") -> dict[str, object]:
     return {
         "umf": "0.10.0",
         "id": "commerce.customers",
@@ -37,7 +37,7 @@ def _customers_doc() -> dict[str, object]:
                             "relation": "raw_customers",
                         },
                         "ingestion": {
-                            "mode": "merge",
+                            "mode": mode,
                             "orderBy": ["_load_ts"],
                         },
                     }
@@ -343,8 +343,12 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
     out1 = tmp_path / "run1"
     out2 = tmp_path / "run2"
 
-    manifest1 = compile_documents(docs, out1, project_name="commerce_pipe")
-    manifest2 = compile_documents(docs, out2, project_name="commerce_pipe")
+    manifest1, manifest2 = (
+        compile_documents(
+            docs, out, project_name="commerce_pipe", outputs=("sql", "dbt", "quality")
+        )
+        for out in (out1, out2)
+    )
 
     # Byte-identical manifest and emitted artifacts
     assert (out1 / "manifest.json").read_bytes() == (out2 / "manifest.json").read_bytes()
@@ -424,7 +428,7 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
 
 
 def test_compile_e2e_emits_ldp_and_gx_suites(tmp_path: Path) -> None:
-    docs = [_customer_order_summary_doc(), _orders_doc(), _customers_doc()]
+    docs = [_customer_order_summary_doc(), _orders_doc(), _customers_doc("overwrite")]
     out_dir = tmp_path / "artifacts"
     manifest = compile_documents(docs, out_dir, project_name="commerce_pipe")
 
@@ -468,7 +472,7 @@ def test_primary_key_gets_not_null_even_when_field_is_nullable(tmp_path: Path) -
     for elem in elements:
         if elem["id"] == "tier":
             elem["nullability"] = "absent-allowed"
-    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+    compile_documents([doc], tmp_path, project_name="commerce_pipe", outputs=("dbt",))
     schema_yml = (tmp_path / "dbt/models/schema.yml").read_text(encoding="utf-8")
     block = schema_yml.split("      - name: customer_id\n", 1)[1].split("\n      - name: ", 1)[0]
     assert block == "        data_tests:\n          - not_null\n          - unique"

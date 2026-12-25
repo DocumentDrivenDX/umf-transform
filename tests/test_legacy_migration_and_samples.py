@@ -741,8 +741,9 @@ def test_domain_type_does_not_change_compilation_or_quality_or_samples(tmp_path:
         annotated, context="ingested"
     )
     assert generate_sample_rows(plain, count=5) == generate_sample_rows(annotated, count=5)
-    m_plain = compile_documents([plain], tmp_path / "plain", project_name="p")
-    m_annot = compile_documents([annotated], tmp_path / "annot", project_name="p")
+    outputs = ("sql", "dbt", "quality")
+    m_plain = compile_documents([plain], tmp_path / "plain", outputs=outputs)
+    m_annot = compile_documents([annotated], tmp_path / "annot", outputs=outputs)
     assert m_plain["files"].keys() == m_annot["files"].keys()
     for rel in m_plain["files"]:
         assert (tmp_path / "plain" / rel).read_bytes() == (tmp_path / "annot" / rel).read_bytes()

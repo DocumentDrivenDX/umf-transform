@@ -215,10 +215,8 @@ def _render_dataset_sql(
 ) -> tuple[str, str]:
     if spec.role == NodeRole.INGESTED:
         from_rel = spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
-        is_streaming = spec.source is not None and spec.source.mode == "incremental"
-        dataset_kind = "STREAMING TABLE" if is_streaming else "MATERIALIZED VIEW"
-        live_source = f"STREAM(LIVE.{from_rel})" if is_streaming else f"LIVE.{from_rel}"
-        select_sql = render_ingested_select_sql(spec, from_relation=live_source)
+        dataset_kind = "MATERIALIZED VIEW"
+        select_sql = render_ingested_select_sql(spec, from_relation=f"LIVE.{from_rel}")
     else:
         dataset_kind = (
             "STREAMING TABLE" if spec.materialization == "streaming_table" else "MATERIALIZED VIEW"
@@ -258,7 +256,19 @@ def emit_ldp_project(
     schema: str = "default",
     error_action: OnViolation | str = OnViolation.FAIL_UPDATE,
 ) -> LdpProjectFiles:
-    """Emit a deterministic Databricks LDP project from validated specs and plan."""
+    """Emit a deterministic Databricks LDP project; tables with ingestion mode merge are refused."""
+    merge_tables = sorted(
+        spec.table_name
+        for spec in specs
+        if spec.source is not None and spec.source.mode == "incremental"
+    )
+    if merge_tables:
+        msg = (
+            "Databricks pipeline output (ldp) does not support ingestion mode merge, used by "
+            f"table(s) {', '.join(merge_tables)}; choose the outputs without ldp, "
+            "for example sql, dbt and quality"
+        )
+        raise ValueError(msg)
     by_node = {spec.node_id: spec for spec in specs}
     by_table = {spec.table_name: spec for spec in specs}
     ordered_specs = [by_node[nid] for nid in plan.topological_order() if nid in by_node]

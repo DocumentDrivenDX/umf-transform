@@ -35,7 +35,7 @@ def _commerce_documents() -> list[dict[str, object]]:
                         "stage": "ingested",
                         "output": {"tableName": "customers"},
                         "source": {"kind": "delimited", "relation": "raw_customers"},
-                        "ingestion": {"mode": "merge", "orderBy": ["_load_ts"]},
+                        "ingestion": {"mode": "overwrite"},
                     }
                 },
                 "elements": [
@@ -321,8 +321,8 @@ def test_emit_ldp_project_sql_manifest_and_determinism() -> None:
     ]
 
     cust_sql = out1.files["sql/ingested_customers.sql"]
-    assert "CREATE OR REFRESH STREAMING TABLE ingested_customers" in cust_sql
-    assert "FROM STREAM(LIVE.raw_customers)" in cust_sql
+    assert "CREATE OR REFRESH MATERIALIZED VIEW ingested_customers" in cust_sql
+    assert "FROM LIVE.raw_customers" in cust_sql
     assert "CONSTRAINT not_null_customer_id EXPECT (customer_id IS NOT NULL)" in cust_sql
     assert (
         "CONSTRAINT in_set_tier EXPECT (tier IS NULL OR tier IN ('standard', 'preferred', 'enterprise'))"
