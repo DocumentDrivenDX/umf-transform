@@ -212,6 +212,22 @@ def test_bad_order_by_entry_is_rejected(tmp_path: Path, entry: dict[str, Any]) -
         compile_documents([_doc([entry])], tmp_path / "c", project_name="p")
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "seen_at DESC",
+        "seen_at; DROP TABLE orders",
+        "seen_at)",
+        "1seen_at",
+        {"column": "seen_at, order_id"},
+        {"column": "seen_at -- x"},
+    ],
+)
+def test_order_by_column_must_be_a_plain_identifier(tmp_path: Path, entry: Any) -> None:
+    with pytest.raises(ValueError, match="must be a plain identifier"):
+        compile_documents([_doc([entry])], tmp_path / "c", project_name="p")
+
+
 def test_empty_string_key_fails(tmp_path: Path) -> None:
     rows = [_row("1", "a", "1"), _row("2", "", "1")]
     with pytest.raises(Exception, match="NULL or empty primary key"):
