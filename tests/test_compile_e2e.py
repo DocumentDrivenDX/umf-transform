@@ -436,36 +436,19 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
     } <= failed_types
 
 
-DEFAULT_OUTPUT_DIGESTS = {
-    "dbt/dbt_project.yml": "b8430393c82ebd08",
-    "dbt/models/gold_customer_order_summary.sql": "bcb0eb3607c97bd0",
-    "dbt/models/ingested_customers.sql": "d2821afd20c06be7",
-    "dbt/models/ingested_orders.sql": "6cf7bc3ec088510b",
-    "dbt/models/schema.yml": "5d603514c7c33a40",
-    "dbt/models/sources.yml": "bc43a8ab6ededc2f",
-    "ldp/pipeline.json": "a1b444b987e51b42",
-    "ldp/sql/gold_customer_order_summary.sql": "4da25d99affeacf1",
-    "ldp/sql/ingested_customers.sql": "4ea4c135e64ff45f",
-    "ldp/sql/ingested_orders.sql": "cba96f04673b22a6",
-    "quality/customer_order_summary.gx.json": "88720688d2065cb2",
-    "quality/customer_order_summary.json": "daac54f503c76b84",
-    "quality/customers.gx.json": "58514f7fc9d5692b",
-    "quality/customers.json": "de40c651dab54718",
-    "quality/orders.gx.json": "92ec2bfd3332251c",
-    "quality/orders.json": "8779ef5bc84248cf",
-    "sql/gold_customer_order_summary.sql": "4bb7cc19c89b3de3",
-    "sql/ingested_customers.sql": "a46623743074901a",
-    "sql/ingested_orders.sql": "c4bdb046d0ba25c0",
-}
-
-
-def test_compile_e2e_emits_ldp_and_gx_suites(tmp_path: Path) -> None:
-    docs = [_customer_order_summary_doc(), _orders_doc(), _customers_doc("overwrite")]
+@pytest.mark.parametrize(
+    ("mode", "digest"),
+    [
+        ("overwrite", "64740f1abf7a7bb7dcea50ce6590ffb21bbe2a6d2c66134dc3dd3d6afb9ee514"),
+        ("append", "ba423ae546d76886af299be196918d428cc6dd66e4188d0b49a3e9018dccf382"),
+    ],
+)
+def test_compile_e2e_emits_ldp_and_gx_suites(tmp_path: Path, mode: str, digest: str) -> None:
+    docs = [_customer_order_summary_doc(), _orders_doc(), _customers_doc(mode)]
     out_dir = tmp_path / "artifacts"
-    manifest = compile_documents(docs, out_dir, project_name="commerce_pipe")
+    compile_documents(docs, out_dir, project_name="commerce_pipe")
 
-    digests = {path: info["sha256"][:16] for path, info in manifest["files"].items()}
-    assert digests == DEFAULT_OUTPUT_DIGESTS
+    assert hashlib.sha256((out_dir / "manifest.json").read_bytes()).hexdigest() == digest
     ldp_orders = (out_dir / "ldp/sql/ingested_orders.sql").read_text(encoding="utf-8")
     assert "CREATE OR REFRESH" in ldp_orders
     assert "CONSTRAINT" in ldp_orders
