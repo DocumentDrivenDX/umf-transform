@@ -553,6 +553,21 @@ def test_source_relation_named_as_a_model_is_refused(tmp_path: Path) -> None:
             compile_documents(ordered, tmp_path / "out", project_name="commerce_pipe")
 
 
+def test_gold_source_relation_named_as_a_model_is_a_dependency(tmp_path: Path) -> None:
+    gold: Any = _customer_order_summary_doc()
+    settings = gold["modules"][0]["extensions"]["umf.transform"]
+    settings["source"] = {"kind": "delimited", "relation": "Ingested_Orders"}
+    docs = [_customers_doc(), _orders_doc(), gold]
+    for ordered in (docs, docs[::-1]):
+        manifest = compile_documents(ordered, tmp_path, project_name="commerce_pipe")
+        nodes = {node["node_id"]: node for node in manifest["nodes"]}
+        assert nodes["ingested_orders"]["role"] == "ingested"
+        assert nodes["gold_customer_order_summary"]["depends_on"] == [
+            "ingested_customers",
+            "ingested_orders",
+        ]
+
+
 @pytest.mark.parametrize(
     "derivation",
     [

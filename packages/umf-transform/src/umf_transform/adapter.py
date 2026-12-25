@@ -505,32 +505,27 @@ def _reject_shared_names(specs: Sequence[TableTransformSpec]) -> None:
                 raise ValueError(msg)
 
 
-def _reject_sources_named_as_models(specs: Sequence[TableTransformSpec]) -> None:
-    models = {spec.node_id.casefold(): spec for spec in specs if spec.role != NodeRole.SOURCE}
-    for spec in specs:
-        if spec.source is None:
-            continue
-        model = models.get(spec.source.relation.casefold())
-        if model is not None:
-            msg = (
-                f"document {spec.document_id!r}: source relation {spec.source.relation!r} is the "
-                f"nodeId of document {model.document_id!r} (compared without case); "
-                "a source must be a raw relation"
-            )
-            raise ValueError(msg)
-
-
 def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:
     """Build and cycle-check a :class:`LogicalPlan` from parsed table specs."""
     _reject_shared_names(specs)
-    _reject_sources_named_as_models(specs)
     plan = LogicalPlan()
     by_node = {spec.node_id: spec for spec in specs}
     by_table = {spec.table_name: spec for spec in specs}
+    models = {spec.node_id.casefold(): spec for spec in specs if spec.role != NodeRole.SOURCE}
 
     for spec in specs:
         deps: set[str] = set()
-        if spec.source is not None:
+        model = models.get(spec.source.relation.casefold()) if spec.source is not None else None
+        if model is not None and spec.role == NodeRole.INGESTED:
+            msg = (
+                f"document {spec.document_id!r}: source relation {spec.source.relation!r} is the "
+                f"nodeId of document {model.document_id!r} (compared without case); "
+                "an ingested source must be a raw relation"
+            )
+            raise ValueError(msg)
+        if model is not None:
+            deps.add(model.node_id)
+        elif spec.source is not None:
             plan.add(
                 PlanNode(
                     node_id=spec.source.relation,

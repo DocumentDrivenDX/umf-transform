@@ -393,7 +393,7 @@ def _infer_decimal_type(values: Sequence[decimal.Decimal]) -> str:
     if not all(v.is_finite() for v in values):
         return "VARCHAR"
     scale = max(0, *(-int(v.as_tuple().exponent) for v in values))
-    integer_digits = max(0, *(v.adjusted() + 1 for v in values))
+    integer_digits = max(0, *(v.adjusted() + 1 if v else 0 for v in values))
     precision = max(1, integer_digits + scale)
     return f"DECIMAL({precision}, {scale})" if precision <= 38 else "VARCHAR"
 
@@ -426,8 +426,10 @@ def _coerce_cell(value: Any, col_type: str) -> Any:
     """Coerce a Python value to match the inferred DuckDB column type."""
     if value is None:
         return None
-    if col_type == "VARCHAR" and not isinstance(value, str):
+    if col_type == "VARCHAR":
         return str(value)
+    if isinstance(value, decimal.Decimal):
+        return format(value, "f")
     return value
 
 

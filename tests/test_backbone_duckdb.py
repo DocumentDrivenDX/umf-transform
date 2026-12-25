@@ -664,6 +664,13 @@ def test_decimal_inputs_load_exactly() -> None:
     texts = ["12345678901234567.89", "0.001", "-5", "1E+20", "0.00"]
     values = [*(Decimal(t) for t in texts), None]
     assert _through_duckdb(values) == values
+    for text in (
+        "0.06109732821188168856417453413175624524",
+        "6.08430486023615221945184E-13",
+        "0E+38",
+    ):
+        pair = [Decimal(text), Decimal("0.10")]
+        assert _through_duckdb(pair) == pair
 
 
 @pytest.mark.parametrize("text", ["1" * 38 + ".5", "1E-39", "1E+38", "NaN", "Infinity"])
