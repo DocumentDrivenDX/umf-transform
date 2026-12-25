@@ -26,6 +26,8 @@ The shipped transform schema matches `umf` commit [`e76b9ee7c`](https://github.c
 
 The legacy registration request is already shipped. [CONTRACT-086](https://github.com/DocumentDrivenDX/umf/blob/umf-v0.10.24/docs/helix/02-design/contracts/CONTRACT-086-transform.md) and [the schema](https://github.com/DocumentDrivenDX/umf/blob/umf-v0.10.24/spec/extensions/transform/schema.json) register optional module-level `legacyTableSpec` and exclude it from the element branch. It is a nonempty object. Its optional nonempty `domainTypes` map takes nonempty column keys to nonempty native strings, and `domainTypeDefinitions` takes nonempty type keys to definition objects. The package descriptor embeds the schema and declares transform 0.2.0. These values remain opaque metadata with no core semantic type or quality rule inferred.
 
+Adopting the `umf-core` wheel for document loading, validation and TableSpec import is pending under the stack decision for one shared Rust core (UMF ADR-010); it is queued as slice 11 in [alignment-2026-12-24](../06-iterate/alignment-2026-12-24.md).
+
 ## Implementation slices
 
 | Order | Work and rationale | Size / small-model ready | Files and proof |
@@ -33,7 +35,9 @@ The legacy registration request is already shipped. [CONTRACT-086](https://githu
 | 1 | Execute committed SQL and Spark DataFrame tests on real engines. | Small / yes | DuckDB covers the existing artifact runner and ingestion SQL. Sail serves Spark Connect for SQL parity, quality, profiling, and schema bootstrap. The scheduled Apache Spark job runs the compatibility marker for SQL, temporal casts, quality, profiling, and schema bootstrap. |
 | 2 | Exercise the pinned transform contract so output declarations cannot drift from emitted payloads. | Medium / yes | Copy the transform extension schema from `umf` commit `e76b9ee7c` (`spec/extensions/transform/schema.json`, originally taken from tag `umf-v0.10.18`) into `packages/umf-transform/src/umf_transform/transform.schema.json`, recording the commit, path, and SHA-256 in `tests/schemas/README.md`; add `jsonschema` to the workspace dev group only, with no package under `packages/` depending on it. Add `tests/test_released_transform_schema.py`, which checks the pinned checksum, validates every module- and element-level payload emitted by the commerce shipment, retained-domain-types, and gold-summary legacy fixtures against the schema, and refuses a module payload carrying `castFormat` plus list-shaped and empty `domainTypes` maps. Tests do not use the network. This slice is built. |
 | 3 | Reconcile the supported feature list and limits so users can choose an entry point and engine. | Small / yes | Added the "What it does" table and "Limits" list to `packages/umf-transform/README.md`, covering every CLI subcommand and exported entry function with its input, output, and required engine. Corrected `README.md`, `docs/helix/01-frame/prd.md`, and `docs/helix/02-design/architecture.md` where the table showed gaps (LDP and GX outputs, backbone execution), linked them to the table instead of repeating it, and replaced the unresolved ADR-012 label with the `umf_transform.backbone` reference. Output claims checked against `test_compile_e2e_emits_ldp_and_gx_suites` and `test_duckdb_end_to_end_committed_artifact_execution`. This slice is built. |
-| 4 | Keep every setting through the Excel review, so a review cannot silently discard one (owner decision, 2026-12-12). | Medium / no | The `excel_*.py` modules keep the source document in the workbook and apply only edited cells and rows; `excel.py` still reads older workbooks as before. `tests/test_excel_fidelity.py` takes its list of settings from the pinned transform schema, requires a fixture value and a single-cell edit for each, validates the imported result against the schema, and covers row and cell edge cases with openpyxl on real files. `tests/test_excel_review_findings.py` covers the first review's findings, including a headless LibreOffice save where LibreOffice is installed. Behaviour and limits are in the package README. This slice is built; the second review's findings are fixed and await re-review. Behaviour in Excel itself is unverified. |
+| 4 | Keep every setting through the Excel review, so a review cannot silently discard one (owner decision, 2026-12-12). | Medium / no | The `excel_*.py` modules keep the source document in the workbook and apply only edited cells and rows; `excel.py` still reads older workbooks as before. `tests/test_excel_fidelity.py` takes its list of settings from the pinned transform schema, requires a fixture value and a single-cell edit for each, validates the imported result against the schema, and covers row and cell edge cases with openpyxl on real files. `tests/test_excel_review_findings.py` covers import refusals and edge cases, including a headless LibreOffice save where LibreOffice is installed. Behaviour and limits are in the package README. This slice is built. Behaviour in Excel itself is unverified. |
+| 5 | Select one row per key by SQL-style ordering and refuse duplicate keys, so a merge is deterministic. | Medium / yes | `orderBy` entries carry a direction and null placement. That object form goes beyond the released transform schema, which types `orderBy` as an array of column-name strings; it is a pending upstream proposal ([transform-order-by](../../upstream/transform-order-by.md)), not settled contract. A merge run fails on a duplicate key it cannot order. `tests/test_merge_ordering.py` covers ordering, empty string keys, and emitter output. This slice is built. |
+| 6 | Record where each ingested row came from and load batches into an existing target without deleting rows. | Large / no | `provenance.py` defines the provenance columns; the emitters add them to the ingested layer and the file reader (`read_delimited_file`) fills them, `sql_runtime.py` gives engines a transaction capability, and `incremental.py` runs atomic append and merge loads into an existing target. Append skips batch hashes already present in the target; only merge keeps a ledger table of loaded hashes. Execution stays in this workspace because it is the host-side runtime (ADR-001). `tests/test_provenance_columns.py` and `tests/test_incremental_load.py` cover them. This slice is built. |
 
 ## Test engine selection
 
@@ -73,16 +77,11 @@ first non-null result to `DATE`. The committed commerce artifacts verify both
 the primary and fallback date formats on DuckDB, Sail and Apache Spark.
 [Spark SQL built-in functions](https://spark.apache.org/docs/4.1.4/api/sql/index.html)
 
-On Python 3.12, the three affected test files went from 17 tests in 0.84 s to
-15 tests in 2.28 s. The workspace went from 139 collected tests to 137, all
-passing in 4.88 s. The full baseline was collected without execution so the
-full suite ran once. The Python 3.11 covering run passed 25 tests in 5.10 s,
-and the initial Apache Spark selection passed three tests in 34.32 s.
+CI runs the full suite on Python 3.11 and 3.12 and runs the Apache Spark marker daily.
 
-The review follow-up adds real suite-level divergence and catalog-write
-coverage, along with date and timestamp parser comparisons. The full suite
-passes 145 tests in 5.43 s, and the Apache Spark marker passes 10 in 55.90 s.
-The tests document the DuckDB adapter's current NULL result for zoned formats
+`tests/test_conformance.py` covers suite-level divergence
+(`test_conformance_suite_reports_divergence_after_quality_failure`) and catalog writes
+(`test_spark_sql_engine_default_writes_table`), and `tests/test_temporal_casts.py` compares date and timestamp parsers across engines. The tests document the DuckDB adapter's current NULL result for zoned formats
 and Sail's rejection of quoted pattern literals. Apache Spark parses the same
 zoned timestamp successfully.
 

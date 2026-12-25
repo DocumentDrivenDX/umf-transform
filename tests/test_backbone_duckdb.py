@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Synaptiq
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Tests for ADR-012 backbone, SQL runtime, DuckDB execution, and CLI."""
+"""Tests for the backbone, SQL runtime, DuckDB execution, and CLI."""
 
 from __future__ import annotations
 
