@@ -156,7 +156,8 @@ def test_gold_without_an_uncompiled_mode_still_compiles(
 ) -> None:
     compile_documents([_doc(transform)], tmp_path, project_name="p")
 
-    assert "COALESCE(label, region) AS label" in _files(tmp_path)["sql/gold_items.sql"]
+    gold_sql = _files(tmp_path)["sql/gold_items.sql"]
+    assert "CAST(COALESCE(label, region) AS STRING) AS label" in gold_sql
 
 
 def test_strategy_of_a_spec_built_in_code_is_refused() -> None:

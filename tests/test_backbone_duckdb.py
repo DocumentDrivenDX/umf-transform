@@ -545,7 +545,9 @@ def test_custom_node_id_runs_beside_its_table_name(
     ext["source"] = {"relation": relation}
     ext["ingestion"] = {"mode": mode}
     compile_documents([doc], tmp_path, project_name="commerce_pipe")
-    rows = _raw_commerce_inputs()["raw_customers"]
+    rows = [
+        {**row, "meta_source_checksum": "h1"} for row in _raw_commerce_inputs()["raw_customers"]
+    ]
     engine = DuckDbEngine()
     result = run_committed_artifacts(tmp_path, {relation: rows}, engine=engine)
     assert result.success
@@ -615,7 +617,8 @@ def test_raw_gate_checks_the_source_column(tmp_path: Path) -> None:
         {"cust_id": "C-1", "plan_name": "Preferred", "signup_date": "2026-02-20"},
         {"cust_id": "C-2", "plan_name": "Standard", "signup_date": "2026-03-01"},
     ]
-    result = run_committed_artifacts(tmp_path, {"raw_customers": rows})
+    batch = [{**row, "meta_source_checksum": "h1"} for row in rows]
+    result = run_committed_artifacts(tmp_path, {"raw_customers": batch})
     kept = {r["customer_id"]: r["tier"] for r in result.table_rows["ingested_customers"]}
     assert kept == {"C-1": "preferred", "C-2": "standard"}
 
