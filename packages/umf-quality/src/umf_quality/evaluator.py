@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
@@ -64,11 +65,30 @@ def _eval_not_null(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expec
     )
 
 
+def _comparable(value: Any, cell_type: type) -> Any:
+    """Convert a cell or string literal for comparison with *cell_type* cells.
+
+    Naive datetimes count as UTC. A literal that cannot be parsed is returned as is.
+    """
+    try:
+        if issubclass(cell_type, datetime.datetime):
+            stamp = datetime.datetime.fromisoformat(value) if isinstance(value, str) else value
+            if isinstance(stamp, datetime.datetime) and stamp.tzinfo is None:
+                return stamp.replace(tzinfo=datetime.UTC)
+            return stamp
+        if issubclass(cell_type, datetime.date) and isinstance(value, str):
+            return datetime.date.fromisoformat(value)
+    except ValueError:
+        return value
+    return value
+
+
 def _eval_in_set(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> ExpectationResult:
     col = str(exp.kwargs["column"])
-    allowed = set(exp.kwargs.get("value_set") or [])
+    value_set = exp.kwargs.get("value_set") or []
     non_null = [row.get(col) for row in rows if row.get(col) is not None]
-    unexpected = sum(1 for v in non_null if v not in allowed)
+    allowed = {kind: {_comparable(v, kind) for v in value_set} for kind in set(map(type, non_null))}
+    unexpected = sum(1 for v in non_null if _comparable(v, type(v)) not in allowed[type(v)])
     return ExpectationResult(
         expectation=exp,
         success=unexpected == 0,
@@ -106,8 +126,9 @@ def _eval_between(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expect
     non_null = [row.get(col) for row in rows if row.get(col) is not None]
     unexpected = 0
     for val in non_null:
+        cell, low, high = (_comparable(v, type(val)) for v in (val, min_val, max_val))
         try:
-            if _out_of_bounds(val, min_val, max_val, strict_min, strict_max):
+            if _out_of_bounds(cell, low, high, strict_min, strict_max):
                 unexpected += 1
         except TypeError:
             unexpected += 1

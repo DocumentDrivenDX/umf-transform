@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Quality checks on dates and timestamps
+
+- Range and allowed-value checks compare native date and timestamp cells with the suite's string literals as dates and timestamps. A value without a time zone counts as UTC. A literal that cannot be parsed matches no cell. Suites keep their string literals.
+
 ### Merge ingestion: ordering and key checks
 
 - `orderBy` entries may be `{column, direction, nulls}` (default `desc`, `nulls: last`); the winner per key is the first row under the equivalent SQL `ORDER BY`. A bare string still names a column. The old implicit `_load_ts` default is gone: with no `orderBy`, any key with several rows in a batch fails the run.

@@ -9,11 +9,16 @@ import ast
 import datetime
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from umf_transform import cli
-from umf_transform.backbone import run_committed_artifacts, verify_manifest_digests
+from umf_transform.backbone import (
+    BackboneRunResult,
+    run_committed_artifacts,
+    verify_manifest_digests,
+)
 from umf_transform.compile import compile_documents
 from umf_transform.sql_runtime import adapt_sql_for_duckdb, split_sql_statements
 
@@ -552,3 +557,21 @@ def test_cli_compile_verify_and_validate_smoke(
     target = out_dir / "sql/ingested_orders.sql"
     target.write_text("-- tampered\n", encoding="utf-8")
     assert cli.main(["verify", str(out_dir)]) == 1
+
+
+def test_date_bounds_and_allowed_values_gate_typed_dates(tmp_path: Path) -> None:
+    doc: Any = _customers_doc()
+    signup = next(e for e in doc["modules"][0]["elements"] if e["id"] == "signup_date")
+    signup["extensions"] = {"umf.transform": {"castFormat": "yyyy-MM-dd"}}
+    signup["facets"] = {"range": {"min": {"date": "2026-01-01"}}}
+    signup["allowedValues"] = [{"date": "2026-01-15"}]
+    compile_documents([doc], tmp_path)
+
+    def run(signup_date: str) -> BackboneRunResult:
+        row = {"customer_id": "C-1", "tier": "standard", "signup_date": signup_date}
+        return run_committed_artifacts(tmp_path, {"raw_customers": [row]})
+
+    rows = run("2026-01-15").table_rows["ingested_customers"]
+    assert rows[0]["signup_date"] == datetime.date(2026, 1, 15)
+    with pytest.raises(ValueError, match="ingested quality check failed"):
+        run("2025-12-31")
