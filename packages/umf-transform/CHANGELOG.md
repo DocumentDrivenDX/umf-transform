@@ -13,6 +13,7 @@
 - Gold output is always checked against its whole suite. Uniqueness, not-null, allowed-value and range checks now also run when the document declares a `curated` expectation, so a run that passed before can fail.
 - A gold column whose derivation has only `candidates`, `joinVia` or an object-valued `expression` is refused instead of selecting a same-named column.
 - A column named `string` keeps its name on DuckDB.
+- `Decimal` input rows load into DuckDB as an exact `DECIMAL`, or as text when they need more than 38 digits, instead of `DOUBLE`.
 
 ### Merge ingestion: ordering and key checks
 

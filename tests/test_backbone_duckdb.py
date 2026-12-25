@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import datetime
 import json
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ import pytest
 from umf_transform import cli
 from umf_transform.backbone import run_committed_artifacts, verify_manifest_digests
 from umf_transform.compile import compile_documents
-from umf_transform.sql_runtime import adapt_sql_for_duckdb, split_sql_statements
+from umf_transform.sql_runtime import DuckDbEngine, adapt_sql_for_duckdb, split_sql_statements
 
 
 def _customers_doc() -> dict[str, object]:
@@ -650,3 +651,22 @@ def test_column_named_string_keeps_its_name(tmp_path: Path) -> None:
     rows = [{"customer_id": "C-1", "string": "blue", "signup_date": "2026-01-15"}]
     result = run_committed_artifacts(tmp_path, {"raw_customers": rows})
     assert [r["string"] for r in result.table_rows["ingested_customers"]] == ["blue"]
+
+
+def _through_duckdb(values: list[Decimal | None]) -> list[object]:
+    engine = DuckDbEngine()
+    engine.register_rows("raw_totals", [{"total": v} for v in values])
+    return [row["total"] for row in engine.fetch_rows("raw_totals")]
+
+
+def test_decimal_inputs_load_exactly() -> None:
+    pytest.importorskip("duckdb")
+    texts = ["12345678901234567.89", "0.001", "-5", "1E+20", "0.00"]
+    values = [*(Decimal(t) for t in texts), None]
+    assert _through_duckdb(values) == values
+
+
+@pytest.mark.parametrize("text", ["1" * 38 + ".5", "1E-39", "1E+38", "NaN", "Infinity"])
+def test_decimal_inputs_beyond_duckdb_decimal_load_as_text(text: str) -> None:
+    pytest.importorskip("duckdb")
+    assert _through_duckdb([Decimal(text), Decimal("1.5")]) == [text, "1.5"]
