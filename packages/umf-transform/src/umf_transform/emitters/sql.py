@@ -9,6 +9,7 @@ from umf_transform.ir import LogicalPlan, NodeRole
 from umf_transform.provenance import PROVENANCE_COLUMNS
 from umf_transform.sql_identifiers import quote_spark as q
 from umf_transform.sql_identifiers import quote_spark_qualified as qq
+from umf_transform.sql_identifiers import spark_string_literal
 
 _SQL_SCALAR_TYPE = {
     "string": "STRING",
@@ -59,8 +60,7 @@ def _temporal_cast_sql(
     formats: list[str],
 ) -> str:
     # Both Spark and Sail can try each format without aborting on a mismatch.
-    escaped_formats = [fmt.replace("'", "''") for fmt in formats]
-    attempts = [f"TRY_TO_TIMESTAMP({src}, '{fmt}')" for fmt in escaped_formats]
+    attempts = [f"TRY_TO_TIMESTAMP({src}, {spark_string_literal(fmt)})" for fmt in formats]
     parsed = attempts[0] if len(attempts) == 1 else f"COALESCE({', '.join(attempts)})"
     return f"CAST({parsed} AS DATE)" if scalar_type == "date" else parsed
 

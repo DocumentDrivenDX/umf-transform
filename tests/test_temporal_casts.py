@@ -14,6 +14,7 @@ import pytest
 
 from umf_transform.adapter import ColumnTransform
 from umf_transform.emitters.sql import cast_column_sql
+from umf_transform.sql_identifiers import spark_string_literal
 from umf_transform.sql_runtime import adapt_sql_for_duckdb
 
 _DATE = ColumnTransform("raw_value", "date", cast_format="yyyy-MM-dd")
@@ -66,16 +67,13 @@ def test_formatted_temporal_cast_on_spark(
         f"SELECT CAST({cast} AS STRING) FROM (VALUES {values_sql}) AS inputs(pos, raw_value) "
         "ORDER BY pos"
     )
-    if column == _ZONED_TIMESTAMP and os.environ.get("UMF_TEST_SPARK") != "apache":
-        from pyspark.errors import PySparkException
-
-        # Sail rejects quoted pattern literals. Apache honors both the literal
-        # and the offset in the same emitted SQL.
-        with pytest.raises(PySparkException, match="unsupported pattern letter 'T'"):
-            spark_session.sql(sql).collect()
-        return
-
-    rows = spark_session.sql(sql).collect()
+    config = "spark.sql.session.timeZone"
+    original = spark_session.conf.get(config)
+    spark_session.conf.set(config, "UTC")
+    try:
+        rows = spark_session.sql(sql).collect()
+    finally:
+        spark_session.conf.set(config, original)
     assert [row[0] for row in rows] == expected
 
 
@@ -182,8 +180,7 @@ def test_duckdb_untranslatable_zone_letters_refuse(fmt: str) -> None:
 
 def _cast_with_format(fmt: str) -> str:
     """Adapt the DuckDB SQL the emitter produces for Spark pattern *fmt*."""
-    escaped = fmt.replace("'", "''")
-    return adapt_sql_for_duckdb(f"TRY_TO_TIMESTAMP(raw_value, '{escaped}')")
+    return adapt_sql_for_duckdb(f"TRY_TO_TIMESTAMP(raw_value, {spark_string_literal(fmt)})")
 
 
 def test_duckdb_quoted_literal_is_plain_text() -> None:
@@ -258,3 +255,81 @@ def test_duckdb_percent_in_quoted_text_is_doubled() -> None:
 def test_duckdb_missing_closing_quote_refuses(fmt: str) -> None:
     with pytest.raises(ValueError, match="unterminated quoted literal"):
         _cast_with_format(fmt)
+
+
+_BACKSLASH_DATE = ColumnTransform("raw_value", "date", cast_format="yyyy\\MM\\dd")
+_QUOTED_BACKSLASH_TIMESTAMP = ColumnTransform(
+    "raw_value", "timestamp", cast_format="yyyy'\\'MM'\\'dd HH:mm"
+)
+_QUOTE_AND_BACKSLASH = ColumnTransform("raw_value", "timestamp", cast_format="yyyy''MM'\\\\'dd")
+_BREAKOUT_DATE = ColumnTransform(
+    "raw_value",
+    "date",
+    cast_format="yyyy\\",
+    fallback_formats=("MM'), (1, 'x", "yyyy-MM-dd"),
+)
+
+
+def test_format_literals_are_spark_escaped() -> None:
+    assert cast_column_sql(_BACKSLASH_DATE) == (
+        "CAST(TRY_TO_TIMESTAMP(`raw_value`, 'yyyy\\\\MM\\\\dd') AS DATE)"
+    )
+    assert cast_column_sql(_QUOTED_BACKSLASH_TIMESTAMP) == (
+        "TRY_TO_TIMESTAMP(`raw_value`, 'yyyy\\'\\\\\\'MM\\'\\\\\\'dd HH:mm')"
+    )
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "expected"),
+    [
+        pytest.param(
+            _BACKSLASH_DATE, "2026\\02\\20", datetime.date(2026, 2, 20), id="unquoted-backslash"
+        ),
+        pytest.param(
+            _QUOTED_BACKSLASH_TIMESTAMP,
+            "2026\\02\\20 01:30",
+            datetime.datetime(2026, 2, 20, 1, 30),
+            id="quoted-backslash",
+        ),
+        pytest.param(
+            _QUOTE_AND_BACKSLASH,
+            "2026'02\\\\20",
+            datetime.datetime(2026, 2, 20),
+            id="quote-and-double-backslash",
+        ),
+    ],
+)
+def test_duckdb_backslash_in_format_is_literal(
+    column: ColumnTransform, value: str, expected: object
+) -> None:
+    sql = adapt_sql_for_duckdb(cast_column_sql(column))
+    with duckdb.connect(config={"threads": 2}) as conn:
+        rows = conn.execute(f"SELECT {sql} FROM (SELECT ? AS raw_value)", [value]).fetchall()
+    assert rows == [(expected,)]
+
+
+def test_duckdb_format_cannot_break_out_of_its_literal() -> None:
+    sql = adapt_sql_for_duckdb(cast_column_sql(_BREAKOUT_DATE))
+    with duckdb.connect(config={"threads": 2}) as conn:
+        rows = conn.execute(
+            f"SELECT {sql} FROM (VALUES ('2026-02-20')) AS inputs(raw_value)"
+        ).fetchall()
+    assert rows == [(datetime.date(2026, 2, 20),)]
+
+
+@pytest.mark.apache_spark
+def test_backslash_in_format_matches_duckdb_on_spark(spark_session: Any) -> None:
+    cast = cast_column_sql(_BACKSLASH_DATE)
+    rows = spark_session.sql(
+        f"SELECT CAST({cast} AS STRING) FROM (SELECT 'x' AS raw_value UNION ALL "
+        "SELECT '2026\\\\02\\\\20') ORDER BY 1 NULLS FIRST"
+    ).collect()
+    assert [row[0] for row in rows] == [None, "2026-02-20"]
+    with duckdb.connect(config={"threads": 2}) as conn:
+        duck = conn.execute(
+            adapt_sql_for_duckdb(
+                f"SELECT CAST({cast} AS STRING) FROM (VALUES ('x'), ('2026\\02\\20')) "
+                "AS inputs(raw_value) ORDER BY 1 NULLS FIRST"
+            )
+        ).fetchall()
+    assert [row[0] for row in duck] == [None, "2026-02-20"]

@@ -68,6 +68,7 @@ _ZONE_LETTERS_MESSAGE = (
 )
 _RAISE_ERROR_RE = re.compile(r"\braise_error\s*\(", re.IGNORECASE)
 _STRING_TYPE_RE = re.compile(r"\bSTRING\b", re.IGNORECASE)
+_SPARK_ESCAPE_RE = re.compile(r"\\(.)|''", re.DOTALL)
 _TEMPORAL_FN_RE = re.compile(r"\b(TRY_TO_DATE|TRY_TO_TIMESTAMP)\s*\(", re.IGNORECASE)
 
 
@@ -76,6 +77,9 @@ def _scan_quoted(text: str, start: int, quote: str) -> int:
     idx = start + 1
     length = len(text)
     while idx < length:
+        if text[idx] == "\\" and quote == "'":
+            idx += 2
+            continue
         if text[idx] == quote:
             if idx + 1 < length and text[idx + 1] == quote:
                 idx += 2
@@ -266,7 +270,7 @@ def _adapt_temporal_call(fn_name: str, args: list[str]) -> str:
 
     raw_fmt = args[1].strip()
     if len(raw_fmt) >= 2 and raw_fmt[0] == "'" and raw_fmt[-1] == "'":
-        inner = raw_fmt[1:-1].replace("''", "'")
+        inner = _SPARK_ESCAPE_RE.sub(lambda m: m.group(1) or "'", raw_fmt[1:-1])
         converted, has_zone = _spark_format_to_strptime(inner)
         literal_text = converted.replace("'", "''")
         fmt_sql = f"'{literal_text}'"
