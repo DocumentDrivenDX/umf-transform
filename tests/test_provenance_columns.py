@@ -90,7 +90,9 @@ def test_tz_aware_load_dt_becomes_naive_utc(tmp_path: Path) -> None:
 def test_non_file_input_without_values_gets_null(tmp_path: Path) -> None:
     pytest.importorskip("duckdb")
     rows = [{"item_id": "1", "label": "a", "seen_at": "1", "rev": "1"}]
-    result = run_committed_artifacts(_compile(tmp_path, _doc(["seen_at"])), {"raw_items": rows})
+    doc = _doc(["seen_at"])
+    doc["modules"][0]["extensions"]["umf.transform"]["ingestion"] = {"mode": "overwrite"}
+    result = run_committed_artifacts(_compile(tmp_path, doc), {"raw_items": rows})
     row = result.table_rows["ingested_items"][0]
     assert row["meta_source_checksum"] is None
     assert row["meta_load_dt"] is None

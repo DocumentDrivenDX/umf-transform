@@ -65,7 +65,6 @@ _ZONE_LETTERS_MESSAGE = (
     "supported zone pattern letters: X, XX, XXX, XXXX, x, xx, xxx, xxxx, Z, ZZ, ZZZ"
 )
 _RAISE_ERROR_RE = re.compile(r"\braise_error\s*\(", re.IGNORECASE)
-_STRING_TYPE_RE = re.compile(r"\bSTRING\b", re.IGNORECASE)
 _TEMPORAL_FN_RE = re.compile(r"\b(TRY_TO_DATE|TRY_TO_TIMESTAMP)\s*\(", re.IGNORECASE)
 
 
@@ -286,10 +285,9 @@ def _adapt_temporal_call(fn_name: str, args: list[str]) -> str:
     return f"CAST({parsed} AS DATE)" if is_date else parsed
 
 
-def _replace_string_keyword(chunk: str) -> str:
-    """Replace SQL ``STRING`` type keyword with ``VARCHAR`` in an unquoted/uncommented span."""
-    chunk = _RAISE_ERROR_RE.sub("error(", chunk)
-    return _STRING_TYPE_RE.sub("VARCHAR", chunk)
+def _map_raise_error(chunk: str) -> str:
+    """Replace Spark ``raise_error`` with DuckDB ``error`` in an unquoted/uncommented span."""
+    return _RAISE_ERROR_RE.sub("error(", chunk)
 
 
 def adapt_sql_for_duckdb(sql: str) -> str:
@@ -303,7 +301,7 @@ def adapt_sql_for_duckdb(sql: str) -> str:
         ch = sql[idx]
         if ch in {"'", '"', "`"} or (idx + 1 < length and sql[idx : idx + 2] in {"--", "/*"}):
             if idx > plain_start:
-                out.append(_replace_string_keyword(sql[plain_start:idx]))
+                out.append(_map_raise_error(sql[plain_start:idx]))
             end_idx = (
                 _scan_quoted(sql, idx, ch)
                 if ch in {"'", '"', "`"}
@@ -321,7 +319,7 @@ def adapt_sql_for_duckdb(sql: str) -> str:
         match = _TEMPORAL_FN_RE.match(sql, idx)
         if match is not None and (idx == 0 or not (sql[idx - 1].isalnum() or sql[idx - 1] == "_")):
             if idx > plain_start:
-                out.append(_replace_string_keyword(sql[plain_start:idx]))
+                out.append(_map_raise_error(sql[plain_start:idx]))
             open_paren_idx = match.end() - 1
             args, after_call = _split_call_args(sql, open_paren_idx)
             out.append(_adapt_temporal_call(match.group(1), args))
@@ -332,7 +330,7 @@ def adapt_sql_for_duckdb(sql: str) -> str:
         idx += 1
 
     if plain_start < length:
-        out.append(_replace_string_keyword(sql[plain_start:]))
+        out.append(_map_raise_error(sql[plain_start:]))
     return "".join(out)
 
 

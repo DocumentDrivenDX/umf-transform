@@ -30,7 +30,7 @@ All schemas for `umf.transform` (`0.2.0`) and `umf.quality` (`0.1.0`) remain gov
 - **G-1**: Ship `umf-quality` as a lightweight, zero-Spark-driver-required standalone wheel reusable across `batten`, `ashlar`, `ux-builder-studio`, and `umf-transform`.
 - **G-2**: Ship `umf-transform` with an explicit dependency-graph IR (`LogicalPlan`), target-agnostic `schema_facts`, canonical UMF 0.10.0 adapter, and sibling SQL and dbt emitters.
 - **G-3**: Enforce strict one-way encapsulation (`emitters -> core`, never `core -> emitters`).
-- **G-4**: Produce byte-identical committed artifacts (`sql/`, `dbt/`, `quality/`, and SHA-256 `manifest.json`) from canonical UMF 0.10.0 inputs.
+- **G-4**: Produce byte-identical committed artifacts (`sql/`, `dbt/`, `ldp/`, `quality/`, and SHA-256 `manifest.json`) from canonical UMF 0.10.0 inputs.
 - **G-5**: Maintain strict cleanroom `MIT OR Apache-2.0` provenance with fabricated domain-independent examples (`customers`, `orders`, `line_items`).
 
 ## Non-Goals
@@ -46,6 +46,6 @@ All schemas for `umf.transform` (`0.2.0`) and `umf.quality` (`0.1.0`) remain gov
 - **FR-3 (Staged evaluation & profiling)**: Evaluate suites via a pluggable `QualityExecutor` protocol (`TabularQualityExecutor` in pure Python) with stage filtering (`raw`, `ingested`, `curated`, `any`) and produce `TableProfile` / `ColumnProfile` summaries.
 - **FR-4 (`umf-transform` IR & facts)**: Build validated acyclic `LogicalPlan` graphs (`NodeRole`, `LogicalEdge`, `PlanNode`, `topological_order()`, `fanout()`, `detect_cycle()`) and neutral `ColumnTest` / `ColumnContract` facts with zero emitter imports.
 - **FR-5 (Sibling emitters)**: Emit raw-to-ingested cast SQL (honoring `castFormat` and `fallbackFormats`) and curated/gold derivation & survivorship SQL (`COALESCE`, joins, dependencies), plus sibling dbt `dbt_project.yml`, `models/schema.yml`, and `models/<node_id>.sql`, and a Databricks Lakeflow Declarative Pipelines project (`pipeline.json` plus `ldp/sql/<node_id>.sql` with inline `CONSTRAINT` clauses derived from the node's quality suite).
-- **FR-6 (Deterministic compile orchestrator)**: `compile_documents(documents, output_dir)` emits `sql/`, `dbt/`, `ldp/`, native and GX JSON `quality/` suites, and `manifest.json` with SHA-256 checksums, producing byte-identical outputs across repeated runs.
+- **FR-6 (Deterministic compile orchestrator)**: `compile_documents(documents, output_dir, *, project_name="umf_pipeline")` emits `sql/`, `dbt/`, `ldp/`, native and GX JSON `quality/` suites, and `manifest.json` with SHA-256 checksums, producing byte-identical outputs across repeated runs.
 
 The remaining entry-point surface — committed-artifact execution over the DuckDB or Spark backbone, cross-engine conformance, legacy TableSpec migration, schema bootstrap, Excel review, deterministic sample generation, and typed ingestion source specs — is listed with its inputs, outputs, and required engines in the [What it does](../../../packages/umf-transform/README.md#what-it-does) table.

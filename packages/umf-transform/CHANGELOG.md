@@ -2,12 +2,53 @@
 
 ## Unreleased
 
+### Append and merge loads
+
+- `run_committed_artifacts` loads `append` and `merge` models into an existing target, on DuckDB only and in one transaction. Nothing is deleted. A new model column is added; a removed or retyped one is refused.
+- Every input row needs a file hash in `meta_source_checksum`, for merge as for append; a load without it is refused.
+- `append` skips batches whose hash the target already holds. `merge` keeps one row per primary key, chosen by `orderBy`: duplicates within a batch that it does not decide fail the load, and a tie between the stored row and a new one goes to the new row. It records in `<node>__loaded` the hash of each file with a row left after the batch is reduced to one row per key, so a reloaded file that is recorded changes nothing. An unrecorded file stays out only if its `orderBy` values are the same on reload, which a column filled from `meta_load_dt` or `meta_snapshot_dt` does not ensure.
+- Ingested models carry `meta_source_checksum`, `meta_source_offset`, `meta_snapshot_dt` and `meta_load_dt`; the `meta_` prefix is reserved. `provenance.read_delimited_file` reads a delimited file and fills them.
+
+### Compile, quality gates and values
+
+- A document is refused when its `nodeId` or `tableName` is `.`, `..` or contains a path separator, and compile writes nothing when an output path would leave the output directory.
+- Decimal `precision` and `scale` facets must be integers with precision 1 to 38 and scale 0 to precision; anything else is refused.
+- Node ids and table names must be unique across documents, ignoring case: two documents cannot share either, and one document's table name cannot be the node id of another. Table names whose quality files collide, such as `orders` and `orders.gx`, are refused too. A source relation that is the node id of a model is an upstream dependency.
+- Each non-source node in `manifest.json` has a new `table_name` key, and a run refuses a node without it or without its `quality/<table_name>.json` suite. Recompile artifacts made by an earlier version.
+- `migrate-tablespec` keeps a column's `source_column` when it is the column's only transform setting.
+- The raw-stage column check of an ingested model looks for a renamed column's `sourceColumn`, with its exact case. It is left out when `sourceColumn` differs from the target only by case, when it is quoted or qualified, and for a column computed by an expression.
+- Gold output is always checked against its whole suite. Uniqueness, not-null, allowed-value and range checks now also run when the document declares a `curated` expectation, so a run that passed before can fail.
+- A gold column whose derivation has only `candidates`, `joinVia` or an object-valued `expression` is refused instead of selecting a same-named column.
+- A column named `string` keeps its name on DuckDB.
+- `mostly` now applies in the default quality executor as it does on Spark; before, a declared `mostly` was ignored there and any unexpected value failed the check.
+- Allowed values and ranges of decimal columns are compared as decimals.
+- An unquoted date or date-time in a YAML document stays text, as in the YAML 1.2 core schema.
+
+### Gold columns take their declared type
+
+- Curated and gold projections in the SQL, dbt and LDP output cast each column to its declared type. A value that cannot be converted fails the run (on Spark this needs ANSI mode, the default since Spark 4). A fractional value in a column declared integer is converted to an integer: Spark truncates it, DuckDB rounds it.
+- A date or timestamp column with `castFormat` or `fallbackFormats` is parsed with those patterns, as in ingested models: a value that matches none of them becomes NULL. These patterns are for text input: remove them from a gold column whose upstream column is already a date or timestamp.
+- Not cast: a decimal without both `precision` and `scale`, a `time` column, and a field without `scalarType`.
+
+### Dependencies by module id
+
+- A dependency resolves by node id, then table name, then module id, so `{"module": "<module id>"}` works when the module id differs from its `output.tableName`. A module id shared by several documents is refused with the candidate tables. `baseTable` and `joins[].table` stay table names.
+- The committed run evaluates the suite of every document, including those with a custom `nodeId`. It creates no table-name view where another node has that name.
+
+### Quality checks on dates and timestamps
+
+- Range and allowed-value checks compare native date and timestamp cells with the suite's string literals as dates and timestamps. A value without a time zone counts as UTC. A literal that cannot be parsed matches no cell. Suites keep their string literals.
+
 ### Merge ingestion: ordering and key checks
 
 - `orderBy` entries may be `{column, direction, nulls}` (default `desc`, `nulls: last`); the winner per key is the first row under the equivalent SQL `ORDER BY`. A bare string still names a column. The old implicit `_load_ts` default is gone: with no `orderBy`, any key with several rows in a batch fails the run.
 - Merge requires a declared primary key (compile error otherwise). A NULL or empty key after casting, a failed cast on a key column, or duplicates that the ordering does not decide fail the run and replace nothing. The emitted SQL raises with `raise_error`, which is Spark SQL; the DuckDB runtime maps it to `error`.
 - `compile` takes a choice of outputs (`--outputs`, `outputs=`; default `sql`, `dbt`, `quality` and `ldp`). `ldp` is refused for tables with ingestion mode `merge`: choose the outputs without it.
 - Upstream schema change needed: see `docs/upstream/transform-order-by.md`.
+
+### Survivorship and merge settings that are not compiled
+
+- Compile now refuses, naming the table, the field and the value: a whole-record `survivorship.strategy` other than `coalesce` and `first_non_null`, whole-record `survivorship.partitionBy`, `orderBy` and `priorityOrder`, any whole-record survivorship on an ingested table, any column-level `derivation.survivorship`, `ingestion.mode` on a gold or intermediate table without a `source` mapping, `ingestion.keyFields` that are not the field ids of the primary key, and `ingestion.exclusionRules` and `ingestion.postUpsertRules`. A field that is present but empty is refused too. These were accepted and ignored before.
 
 ### Excel review
 

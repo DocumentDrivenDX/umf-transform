@@ -343,6 +343,7 @@ def test_emit_ldp_project_sql_manifest_and_determinism() -> None:
 
     gold_sql = out1.files["sql/gold_order_summary.sql"]
     assert "CREATE OR REFRESH MATERIALIZED VIEW gold_order_summary" in gold_sql
+    assert "CAST(COUNT(o.order_id) AS BIGINT) AS order_count" in gold_sql
     assert "FROM LIVE.ingested_customers AS c" in gold_sql
     assert "LEFT JOIN LIVE.ingested_orders AS o ON c.customer_id = o.customer_id" in gold_sql
 

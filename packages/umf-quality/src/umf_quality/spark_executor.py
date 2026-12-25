@@ -6,7 +6,7 @@ import importlib
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from umf_quality.evaluator import TabularQualityExecutor
+from umf_quality.evaluator import TabularQualityExecutor, passes_threshold
 from umf_quality.models import (
     Expectation,
     ExpectationResult,
@@ -47,15 +47,6 @@ def _missing_column_result(exp: Expectation, column: str) -> ExpectationResult:
     )
 
 
-def _passes_threshold(evaluated: int, unexpected: int, mostly: float) -> bool:
-    """Evaluate GX ``mostly`` threshold over *evaluated* and *unexpected* counts."""
-    if mostly >= 1.0:
-        return unexpected == 0
-    if evaluated == 0:
-        return True
-    return ((evaluated - unexpected) / evaluated) >= mostly
-
-
 def _eval_column_exists(exp: Expectation, df: Any, _fn: Any) -> ExpectationResult:
     col_name = str(exp.kwargs["column"])
     present = col_name in df.columns
@@ -78,7 +69,7 @@ def _eval_not_null(exp: Expectation, df: Any, fn: Any) -> ExpectationResult:
     unexpected = int(df.filter(fn.col(col_name).isNull()).count())
     return ExpectationResult(
         expectation=exp,
-        success=_passes_threshold(total, unexpected, mostly),
+        success=passes_threshold(total, unexpected, mostly),
         evaluated_count=total,
         unexpected_count=unexpected,
     )
@@ -99,7 +90,7 @@ def _eval_in_set(exp: Expectation, df: Any, fn: Any) -> ExpectationResult:
         unexpected = int(non_null.filter(~col.isin(allowed)).count())
     return ExpectationResult(
         expectation=exp,
-        success=_passes_threshold(evaluated, unexpected, mostly),
+        success=passes_threshold(evaluated, unexpected, mostly),
         evaluated_count=evaluated,
         unexpected_count=unexpected,
     )
@@ -133,7 +124,7 @@ def _eval_between(exp: Expectation, df: Any, fn: Any) -> ExpectationResult:
     unexpected = 0 if cond is None else int(non_null.filter(cond).count())
     return ExpectationResult(
         expectation=exp,
-        success=_passes_threshold(evaluated, unexpected, mostly),
+        success=passes_threshold(evaluated, unexpected, mostly),
         evaluated_count=evaluated,
         unexpected_count=unexpected,
     )
@@ -151,7 +142,7 @@ def _eval_regex(exp: Expectation, df: Any, fn: Any) -> ExpectationResult:
     unexpected = int(non_null.filter(~col.rlike(regex)).count())
     return ExpectationResult(
         expectation=exp,
-        success=_passes_threshold(evaluated, unexpected, mostly),
+        success=passes_threshold(evaluated, unexpected, mostly),
         evaluated_count=evaluated,
         unexpected_count=unexpected,
     )
@@ -168,7 +159,7 @@ def _eval_unique(exp: Expectation, df: Any, fn: Any) -> ExpectationResult:
     duplicates = max(0, evaluated - distinct_count)
     return ExpectationResult(
         expectation=exp,
-        success=_passes_threshold(evaluated, duplicates, mostly),
+        success=passes_threshold(evaluated, duplicates, mostly),
         evaluated_count=evaluated,
         unexpected_count=duplicates,
     )

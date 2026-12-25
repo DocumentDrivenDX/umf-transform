@@ -89,7 +89,8 @@ def _run(tmp_path: Path, doc: dict[str, Any], rows: list[dict[str, Any]]) -> dic
     pytest.importorskip("duckdb")
     out = tmp_path / "compiled"
     compile_documents([doc], out, project_name="items_pipe", outputs=MERGE_OUTPUTS)
-    result = run_committed_artifacts(out, {"raw_items": rows})
+    batch = [{**row, "meta_source_checksum": "h1"} for row in rows]
+    result = run_committed_artifacts(out, {"raw_items": batch})
     return {str(r["item_id"]): r["label"] for r in result.table_rows["ingested_items"]}
 
 
@@ -216,6 +217,22 @@ def test_merge_without_primary_key_is_a_compile_error(tmp_path: Path) -> None:
 )
 def test_bad_order_by_entry_is_rejected(tmp_path: Path, entry: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="orderBy"):
+        compile_documents([_doc([entry])], tmp_path / "c", project_name="p")
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "seen_at DESC",
+        "seen_at; DROP TABLE orders",
+        "seen_at)",
+        "1seen_at",
+        {"column": "seen_at, order_id"},
+        {"column": "seen_at -- x"},
+    ],
+)
+def test_order_by_column_must_be_a_plain_identifier(tmp_path: Path, entry: Any) -> None:
+    with pytest.raises(ValueError, match="must be a plain identifier"):
         compile_documents([_doc([entry])], tmp_path / "c", project_name="p")
 
 

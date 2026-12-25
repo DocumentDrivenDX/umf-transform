@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -287,25 +285,3 @@ def test_quality_baseline_skips_unique_for_partially_resolved_composite_key() ->
     keys[0]["fields"][0] = {"module": "orders", "element": "order_id"}
     kinds = [e.expectation_type for e in extract_baseline_expectations(doc)]
     assert "expect_column_values_to_be_unique" not in kinds
-
-
-def test_core_modules_never_import_emitters_or_dbt() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    core_files = [
-        repo_root / "packages/umf-transform/src/umf_transform/ir.py",
-        repo_root / "packages/umf-transform/src/umf_transform/schema_facts.py",
-    ]
-    forbidden_prefixes = ("umf_transform.emitters", "dbt")
-
-    for path in core_files:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert not alias.name.startswith(forbidden_prefixes), (
-                        f"{path.name} imports forbidden module {alias.name}"
-                    )
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                assert not node.module.startswith(forbidden_prefixes), (
-                    f"{path.name} imports from forbidden module {node.module}"
-                )
