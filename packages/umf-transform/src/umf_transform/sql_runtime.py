@@ -311,8 +311,7 @@ def adapt_sql_for_duckdb(sql: str) -> str:
                     else _scan_block_comment(sql, idx)
                 )
             )
-            token = sql[idx:end_idx]
-            out.append(_quote_ident(token[1:-1].replace("``", "`")) if ch == "`" else token)
+            out.append(sql[idx:end_idx])
             idx = end_idx
             plain_start = idx
             continue

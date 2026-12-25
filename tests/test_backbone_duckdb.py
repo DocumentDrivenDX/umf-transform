@@ -535,40 +535,39 @@ def test_cli_compile_verify_and_validate_smoke(
 
 
 @pytest.mark.parametrize("mode", ["snapshot", "merge"])
-@pytest.mark.parametrize(
-    ("node_id", "table", "relation", "raw_name", "has_view"),
-    [
-        ("Customers", "customers", "raw_customers", "raw_customers", False),
-        ("crm", "customers", "customers", "customers", False),
-        ("crm", "customers", "Customers", "Customers", False),
-        ("crm", "customers", "raw_customers", "customers", False),
-        ("crm", "my-customers", "raw_customers", "raw_customers", True),
-        ("crm", "order", "raw_customers", "raw_customers", True),
-    ],
-)
-def test_custom_node_id_runs_beside_any_table_name(
-    tmp_path: Path,
-    mode: str,
-    node_id: str,
-    table: str,
-    relation: str,
-    raw_name: str,
-    has_view: bool,
+@pytest.mark.parametrize(("relation", "has_view"), [("customers", False), ("raw_customers", True)])
+def test_custom_node_id_runs_beside_its_table_name(
+    tmp_path: Path, mode: str, relation: str, has_view: bool
 ) -> None:
     doc: Any = _customers_doc()
     ext = doc["modules"][0]["extensions"]["umf.transform"]
-    ext["nodeId"] = node_id
-    ext["output"] = {"tableName": table}
+    ext["nodeId"] = "crm"
     ext["source"] = {"relation": relation}
     ext["ingestion"] = {"mode": mode}
     compile_documents([doc], tmp_path, project_name="commerce_pipe")
     rows = _raw_commerce_inputs()["raw_customers"]
     engine = DuckDbEngine()
-    result = run_committed_artifacts(tmp_path, {raw_name: rows}, engine=engine)
+    result = run_committed_artifacts(tmp_path, {relation: rows}, engine=engine)
     assert result.success
-    assert len(result.table_rows[node_id]) == len(rows)
+    assert len(result.table_rows["crm"]) == len(rows)
     if has_view:
-        assert engine.fetch_rows(table) == result.table_rows[node_id]
+        assert engine.fetch_rows("customers") == result.table_rows["crm"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ingested_model_reads_another_ingested_model(tmp_path: Path, reverse: bool) -> None:
+    vip: Any = _customers_doc()
+    vip["id"] = "commerce.vip"
+    ext = vip["modules"][0]["extensions"]["umf.transform"]
+    ext["output"] = {"tableName": "vip"}
+    ext["source"] = {"relation": "ingested_customers"}
+    docs = [_customers_doc(), vip]
+    compile_documents(docs[::-1] if reverse else docs, tmp_path, project_name="commerce_pipe")
+    rows = _raw_commerce_inputs()["raw_customers"]
+    result = run_committed_artifacts(tmp_path, {"raw_customers": rows, "raw_vip": rows})
+    assert result.success
+    assert len(result.table_rows["ingested_customers"]) == len(rows)
+    assert result.table_rows["ingested_vip"] == result.table_rows["ingested_customers"]
 
 
 def test_custom_node_id_keeps_its_quality_suite(tmp_path: Path) -> None:
@@ -623,6 +622,18 @@ def test_raw_gate_checks_the_source_column(tmp_path: Path) -> None:
     renamed = [{"customer_id": r.pop("cust_id"), **r} for r in rows]
     with pytest.raises(ValueError, match=r"raw quality check failed.*exist\(cust_id\)"):
         run_committed_artifacts(tmp_path, {"raw_customers": renamed})
+
+
+@pytest.mark.parametrize("source", ["CUSTOMER_ID", '"customer_id"', "raw_customers.customer_id"])
+def test_raw_gate_accepts_another_spelling_of_the_column(tmp_path: Path, source: str) -> None:
+    doc: Any = _customers_doc()
+    customer_id = next(e for e in doc["modules"][0]["elements"] if e["id"] == "customer_id")
+    customer_id["extensions"] = {"umf.transform": {"sourceColumn": source}}
+    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+    rows = _raw_commerce_inputs()["raw_customers"]
+    result = run_committed_artifacts(tmp_path, {"raw_customers": rows})
+    kept = [r["customer_id"] for r in result.table_rows["ingested_customers"]]
+    assert sorted(kept) == sorted(r["customer_id"] for r in rows)
 
 
 def test_gold_output_gets_baseline_checks_beside_curated_ones(tmp_path: Path) -> None:
@@ -686,22 +697,60 @@ def test_decimal_column_compares_with_decimal_allowed_values(tmp_path: Path) -> 
         run_committed_artifacts(tmp_path, {"raw_customers": [{**row, "measure": "1.20"}]})
 
 
-def test_date_bounds_and_allowed_values_gate_typed_dates(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("scalar_type", "cast_format", "settings", "good", "bad", "failed"),
+    [
+        (
+            "date",
+            "yyyy-MM-dd",
+            {"facets": {"range": {"min": {"date": "2026-01-15"}}}},
+            "2026-01-15",
+            "2026-01-14",
+            "to_be_between",
+        ),
+        (
+            "date",
+            "yyyy-MM-dd",
+            {"allowedValues": [{"date": "2026-01-15"}]},
+            "2026-01-15",
+            "2026-01-16",
+            "to_be_in_set",
+        ),
+        (
+            "timestamp",
+            "yyyy-MM-dd HH:mm:ss",
+            {"facets": {"range": {"min": {"timestamp": "2026-01-15T00:00:00Z"}}}},
+            "2026-01-15 00:00:00",
+            "2026-01-14 23:59:59",
+            "to_be_between",
+        ),
+    ],
+)
+def test_date_bounds_and_allowed_values_gate_typed_dates(
+    tmp_path: Path,
+    scalar_type: str,
+    cast_format: str,
+    settings: dict[str, Any],
+    good: str,
+    bad: str,
+    failed: str,
+) -> None:
     doc: Any = _customers_doc()
     signup = next(e for e in doc["modules"][0]["elements"] if e["id"] == "signup_date")
-    signup["extensions"] = {"umf.transform": {"castFormat": "yyyy-MM-dd"}}
-    signup["facets"] = {"range": {"min": {"date": "2026-01-01"}}}
-    signup["allowedValues"] = [{"date": "2026-01-15"}]
+    signup["scalarType"] = scalar_type
+    signup["extensions"] = {"umf.transform": {"castFormat": cast_format}}
+    signup.update(settings)
     compile_documents([doc], tmp_path)
 
     def run(signup_date: str) -> BackboneRunResult:
         row = {"customer_id": "C-1", "tier": "standard", "signup_date": signup_date}
         return run_committed_artifacts(tmp_path, {"raw_customers": [row]})
 
-    rows = run("2026-01-15").table_rows["ingested_customers"]
-    assert rows[0]["signup_date"] == datetime.date(2026, 1, 15)
-    with pytest.raises(ValueError, match="ingested quality check failed"):
-        run("2025-12-31")
+    loaded = run(good).table_rows["ingested_customers"][0]["signup_date"]
+    midnight = datetime.datetime(2026, 1, 15)
+    assert loaded == (midnight.date() if scalar_type == "date" else midnight)
+    with pytest.raises(ValueError, match=rf"ingested quality check failed.*{failed}"):
+        run(bad)
 
 
 def _parcels_doc(stage: str, table: str, fields: list[dict[str, object]]) -> dict[str, object]:

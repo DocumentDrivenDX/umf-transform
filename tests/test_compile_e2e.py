@@ -578,14 +578,6 @@ def test_repeated_spec_is_refused() -> None:
         build_logical_plan([spec, spec])
 
 
-def test_source_relation_named_as_a_model_is_refused(tmp_path: Path) -> None:
-    docs: list[Any] = [_orders_doc(), _customers_doc()]
-    docs[1]["modules"][0]["extensions"]["umf.transform"]["nodeId"] = "raw_orders"
-    for ordered in (docs, docs[::-1]):
-        with pytest.raises(ValueError, match=r"commerce\.orders.*raw_orders.*commerce\.customers"):
-            compile_documents(ordered, tmp_path / "out", project_name="commerce_pipe")
-
-
 @pytest.mark.parametrize(
     ("relation", "extra"),
     [

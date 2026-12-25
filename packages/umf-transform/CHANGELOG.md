@@ -6,10 +6,10 @@
 
 - A document is refused when its `nodeId` or `tableName` is `.`, `..` or contains a path separator, and compile writes nothing when an output path would leave the output directory.
 - Decimal `precision` and `scale` facets must be integers with precision 1 to 38 and scale 0 to precision; anything else is refused.
-- Node ids and table names must be unique across documents, ignoring case: two documents cannot share either, and one document's table name cannot be the node id of another. Table names whose quality files collide, such as `orders` and `orders.gx`, are refused too, and so is an ingested source relation that is the node id of a model. A gold or intermediate source relation that is a node id is an upstream dependency.
+- Node ids and table names must be unique across documents, ignoring case: two documents cannot share either, and one document's table name cannot be the node id of another. Table names whose quality files collide, such as `orders` and `orders.gx`, are refused too. A source relation that is the node id of a model is an upstream dependency.
 - Each non-source node in `manifest.json` has a new `table_name` key, and a run refuses a node without it or without its `quality/<table_name>.json` suite. Recompile artifacts made by an earlier version.
 - `migrate-tablespec` keeps a column's `source_column` when it is the column's only transform setting.
-- The raw-stage column check of an ingested model looks for a column's `sourceColumn`, and is left out for a column computed by an expression.
+- The raw-stage column check of an ingested model looks for a renamed column's `sourceColumn`, with its exact case, and is left out for a column computed by an expression.
 - Gold output is always checked against its whole suite. Uniqueness, not-null, allowed-value and range checks now also run when the document declares a `curated` expectation, so a run that passed before can fail.
 - A gold column whose derivation has only `candidates`, `joinVia` or an object-valued `expression` is refused instead of selecting a same-named column.
 - A column named `string` keeps its name on DuckDB.
@@ -26,7 +26,7 @@
 ### Dependencies by module id
 
 - A dependency resolves by node id, then table name, then module id, so `{"module": "<module id>"}` works when the module id differs from its `output.tableName`. A module id shared by several documents is refused with the candidate tables. `baseTable` and `joins[].table` stay table names.
-- The committed run evaluates the suite of every document, including those with a custom `nodeId`. It creates no table-name view where another node or a raw input has that name, ignoring case. The view name is quoted, so a table name such as `my-customers` or `order` works with a custom `nodeId`.
+- The committed run evaluates the suite of every document, including those with a custom `nodeId`. It creates no table-name view where another node has that name.
 
 ### Quality checks on dates and timestamps
 

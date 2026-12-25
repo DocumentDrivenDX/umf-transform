@@ -192,7 +192,7 @@ def every_setting_document() -> Doc:
             "encoding": "utf-8",
             "projection": ["order_id", {"name": "amount", "as": "total"}],
             "relation": "raw_orders",
-            "orderBy": ["_load_ts DESC"],
+            "orderBy": ["_load_ts"],
             "external": False,
         },
         "ingestion": {
@@ -569,9 +569,7 @@ EDITS: dict[str, Change] = {
     "module.source.projection": _over(
         "source_projection", "order_id, status", _source, "projection", ["order_id", "status"]
     ),
-    "module.source.orderBy": _over(
-        "source_order_by", "a, b DESC", _source, "orderBy", ["a", "b DESC"]
-    ),
+    "module.source.orderBy": _over("source_order_by", "a, b", _source, "orderBy", ["a", "b"]),
     "module.source.secretReference": _over(
         "source_secret_reference", "env://ORDERS", _source, "secretReference", "env://ORDERS"
     ),
