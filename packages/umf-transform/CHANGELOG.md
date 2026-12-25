@@ -10,6 +10,7 @@
 - Each non-source node in `manifest.json` has a new `table_name` key, and a run refuses a node without it or without its `quality/<table_name>.json` suite. Recompile artifacts made by an earlier version.
 - `migrate-tablespec` keeps a column's `source_column` when it is the column's only transform setting.
 - The raw-stage column check of an ingested model looks for a column's `sourceColumn`, and is left out for a column computed by an expression.
+- Gold output is always checked against its whole suite. Uniqueness, not-null, allowed-value and range checks now also run when the document declares a `curated` expectation, so a run that passed before can fail.
 
 ### Merge ingestion: ordering and key checks
 

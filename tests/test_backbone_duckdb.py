@@ -607,3 +607,31 @@ def test_raw_gate_checks_the_source_column(tmp_path: Path) -> None:
     renamed = [{"customer_id": r.pop("cust_id"), **r} for r in rows]
     with pytest.raises(ValueError, match=r"raw quality check failed.*exist\(cust_id\)"):
         run_committed_artifacts(tmp_path, {"raw_customers": renamed})
+
+
+def test_gold_output_gets_baseline_checks_beside_curated_ones(tmp_path: Path) -> None:
+    pytest.importorskip("duckdb")
+    gold: Any = _customer_order_summary_doc()
+    module = gold["modules"][0]
+    ext = module["extensions"]["umf.transform"]
+    del ext["survivorship"], ext["groupBy"]
+    by_id = {elem["id"]: elem for elem in module["elements"]}
+    by_id["preferred_tier"]["extensions"] = {"umf.transform": {"sourceColumn": "tier"}}
+    by_id["order_count"]["extensions"] = {"umf.transform": {"expression": "1"}}
+    by_id["total_spend_cents"]["extensions"] = {
+        "umf.transform": {"expression": "COALESCE(o.total_cents, 0)"}
+    }
+    by_id["CustomerOrderSummary"]["extensions"] = {
+        "umf.quality": {"rowCountBetween": {"min": 1, "stage": "curated"}}
+    }
+    compile_documents([gold, _orders_doc(), _customers_doc()], tmp_path, project_name="p")
+
+    inputs = _raw_commerce_inputs()
+    with pytest.raises(ValueError, match=r"to_be_unique\(customer_id\)"):
+        run_committed_artifacts(tmp_path, inputs)
+    assert run_committed_artifacts(tmp_path, inputs, fail_on_quality_error=False).success is False
+
+    del inputs["raw_orders"][0]
+    result = run_committed_artifacts(tmp_path, inputs)
+    tiers = {r["preferred_tier"] for r in result.table_rows["gold_customer_order_summary"]}
+    assert result.success and tiers == {"preferred", "standard", "enterprise"}

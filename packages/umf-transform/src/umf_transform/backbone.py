@@ -301,13 +301,11 @@ def _execute_curated_node(
     engine.execute_model(node_id, sql_text)
     rows = engine.fetch_rows(node_id)
 
-    has_curated = any(exp.stage == QualityStage.CURATED for exp in suite.expectations)
-    eval_stage = QualityStage.CURATED if has_curated else QualityStage.ANY
     output_quality = _evaluate_gate(
         executor,
         suite,
         rows,
-        stage=eval_stage,
+        stage=QualityStage.ANY,
         node_id=node_id,
         fail_on_quality_error=fail_on_quality_error,
     )
