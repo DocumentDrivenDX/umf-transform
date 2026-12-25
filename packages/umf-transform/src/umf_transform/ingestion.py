@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Synaptiq
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Cleanroom typed ingestion source specifications aligned with CONTRACT-084 (``umf.transform``)."""
+"""Cleanroom typed ingestion source specifications aligned with CONTRACT-086 (``umf.transform``)."""
 
 from __future__ import annotations
 
@@ -136,7 +136,7 @@ class SecretReference:
         raise ValueError(msg)
 
     def to_dict(self) -> dict[str, str]:
-        """Serialize non-empty reference fields to a CONTRACT-084 mapping."""
+        """Serialize non-empty reference fields to a CONTRACT-086 mapping."""
         out: dict[str, str] = {}
         for attr in ("provider", "scope", "key", "reference"):
             val = getattr(self, attr)
@@ -257,7 +257,7 @@ class JsonProjection:
         )
 
     def to_dict(self) -> dict[str, str]:
-        """Serialize projection entry to CONTRACT-084 mapping."""
+        """Serialize projection entry to CONTRACT-086 mapping."""
         return {"alias": self.alias, "path": self.path, "scalarType": self.scalar_type}
 
 
@@ -457,7 +457,7 @@ _SOURCE_PARSERS: dict[str, Callable[[Mapping[str, Any]], IngestionSourceSpec]] =
 
 
 def parse_ingestion_source(source_dict: Mapping[str, Any]) -> IngestionSourceSpec:
-    """Parse and validate a CONTRACT-084 ``sourceSpec`` mapping into a typed source object."""
+    """Parse and validate a CONTRACT-086 ``sourceSpec`` mapping into a typed source object."""
     if not isinstance(source_dict, Mapping):
         msg = "source_dict must be a mapping"
         raise ValueError(msg)
