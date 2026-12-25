@@ -441,13 +441,15 @@ class DuckDbEngine:
         self._registered: set[int] = set()
 
     def _table_oids(self, table_name: str) -> set[int]:
-        """Catalog id of the current table *table_name*; a replaced table gets a new one."""
+        """Catalog id of the current table *table_name*; a replaced table gets a new one.
+
+        DuckDB ignores only ASCII case in names, as ``bytes.lower`` does.
+        """
         found = self._conn.execute(
-            "SELECT table_oid FROM duckdb_tables() "
-            "WHERE schema_name = current_schema() AND lower(table_name) = lower(?)",
-            [table_name],
+            "SELECT table_oid, table_name FROM duckdb_tables() WHERE schema_name = current_schema()"
         ).fetchall()
-        return {oid for (oid,) in found}
+        wanted = table_name.encode().lower()
+        return {oid for oid, name in found if name.encode().lower() == wanted}
 
     def register_rows(
         self,

@@ -8,7 +8,6 @@ from __future__ import annotations
 import datetime
 import decimal
 import os
-import re
 from pathlib import Path
 from typing import Any
 
@@ -495,33 +494,44 @@ def test_table_name_view_selects_from_any_spark_node_id(
     assert engine.fetch_rows("customers") == result.table_rows[node_id]
 
 
-def test_table_name_of_a_raw_input_stays_a_view_and_runs_again(tmp_path: Path) -> None:
-    created: list[str] = []
+def _customers_table_type(engine: DuckDbEngine) -> Any:
+    [row] = engine._conn.execute(
+        "SELECT table_type FROM information_schema.tables WHERE table_name = 'customers'"
+    ).fetchall()
+    return row[0]
 
-    class RecordingEngine(DuckDbEngine):
-        def execute_model(self, node_id: str, sql: str) -> None:
-            created.extend(re.findall(r"CREATE OR REPLACE (\w+)", sql))
-            super().execute_model(node_id, sql)
 
+def test_table_name_of_a_raw_input_shows_the_model_and_runs_again(tmp_path: Path) -> None:
     _compile_customers(tmp_path, "customers", "crm", "raw_customers")
     rows = _raw_commerce_inputs()["raw_customers"]
-    engine = RecordingEngine()
+    engine = DuckDbEngine()
     for inputs in ({"customers": rows}, {"customers": rows}, {"raw_customers": rows[:1]}):
         model = run_committed_artifacts(tmp_path, inputs, engine=engine).table_rows["crm"]
         assert engine.fetch_rows("customers") == model
-    assert created == ["TABLE", "VIEW"] * 3
+        assert _customers_table_type(engine) == "BASE TABLE"
+
+    fresh = DuckDbEngine()
+    run_committed_artifacts(tmp_path, {"raw_customers": rows}, engine=fresh)
+    assert _customers_table_type(fresh) == "VIEW"
 
 
-def test_table_name_view_keeps_a_model_table_that_took_over_a_raw_name(tmp_path: Path) -> None:
-    _compile_customers(tmp_path / "crm", "customers", "crm", "raw_customers")
-    _compile_customers(tmp_path / "model", "clients", "customers", "raw_customers")
+@pytest.mark.parametrize(
+    ("name", "input_names"),
+    [("customers", ["raw_customers"]), ("kä", ["raw_customers", "KÄ"])],
+)
+def test_table_name_view_keeps_a_model_table_that_took_over_a_raw_name(
+    tmp_path: Path, name: str, input_names: list[str]
+) -> None:
+    _compile_customers(tmp_path / "crm", name, "crm", "raw_customers")
+    _compile_customers(tmp_path / "model", "clients", name, "raw_customers")
     rows = _raw_commerce_inputs()["raw_customers"]
     engine = DuckDbEngine()
-    run_committed_artifacts(tmp_path / "crm", {"customers": rows}, engine=engine)
+    run_committed_artifacts(tmp_path / "crm", {name: rows}, engine=engine)
     model = run_committed_artifacts(tmp_path / "model", {"raw_customers": rows}, engine=engine)
-    with pytest.raises(duckdb.CatalogException, match="customers"):
-        run_committed_artifacts(tmp_path / "crm", {"raw_customers": rows[:1]}, engine=engine)
-    assert engine.fetch_rows("customers") == model.table_rows["customers"]
+    inputs = dict.fromkeys(input_names, rows[:1])
+    with pytest.raises(duckdb.CatalogException, match=name):
+        run_committed_artifacts(tmp_path / "crm", inputs, engine=engine)
+    assert engine.fetch_rows(name) == model.table_rows[name]
 
 
 def test_conformance_suite_reports_divergence_after_quality_failure(
