@@ -12,13 +12,16 @@ Target-agnostic medallion pipeline IR, canonical **UMF 0.10.0** adapter, sibling
 
 ## What it does
 
+The table lists entry points, not every exported helper; see `umf_transform.__all__` for the rest.
+
 | Entry point | Input | Output | Engine needed |
 |---|---|---|---|
 | `umf-transform migrate-tablespec` (`legacy_tablespec.convert_legacy_tablespec_with_report`) | Legacy TableSpec v1.0 YAML/JSON; optional repeatable `--domain-pack` | Canonical UMF 0.10.0 JSON plus a diagnostics status | None |
 | `umf-transform bootstrap` (`bootstrap.bootstrap_from_rows`; also `bootstrap_from_duckdb`, `bootstrap_from_spark_df`) | Table name + sample rows, a DuckDB connection, or a Spark DataFrame | Inferred UMF document with ingested-stage expectations | None / DuckDB / Spark |
 | `umf-transform compile` (`compile.compile_documents`) | Canonical UMF 0.10.0 YAML/JSON documents | Deterministic `sql/`, `dbt/`, `ldp/`, native + GX `quality/` suites, and SHA-256 `manifest.json` | None (pure Python) |
 | `umf-transform verify` (`backbone.verify_manifest_digests`) | Artifact directory containing `manifest.json` | Verified manifest; fail-closed error on any missing file or digest mismatch | None |
-| `run_committed_artifacts` | Committed artifact directory + raw input rows | `BackboneRunResult` with per-node quality gates and materialized rows | DuckDB by default; Spark via `engine=SparkSqlEngine(session, use_temp_views=True)`. The default writes tables and needs a catalog that supports table replacement, such as Delta on Databricks. |
+| `run_committed_artifacts` | Committed artifact directory + raw input rows | `BackboneRunResult` with per-node quality gates and materialized rows. Nodes whose manifest has a `load` entry (load mode merge or append, from `source.mode` or else `ingestion.mode`) are merged or appended into the existing target with provenance columns; other nodes are replaced. | DuckDB by default; Spark via `engine=SparkSqlEngine(session, use_temp_views=True)`, which cannot run merge or append loads. The default writes tables and needs a catalog that supports table replacement, such as Delta on Databricks. |
+| `incremental.load_batch` (not exported from `umf_transform`; called by `run_committed_artifacts`) | Engine, node id, `LoadPlan`, committed batch SQL, raw rows, a quality-gate callback | `LoadOutcome`: the target after one atomic append or merge, or unchanged when the gate refuses it | A `TransactionalEngine` (DuckDB) |
 | `run_conformance_suite` | Artifact directory + raw inputs + two or more named engines | Canonical row-parity report across engines | Two SQL engines (e.g. DuckDB + Spark) |
 | `umf-transform validate` | UMF document + JSON rows | Stage-filtered quality result JSON; exit code reflects pass/fail | None (pure-Python executor) |
 | `generate_sample_rows` | UMF document, count, seed, context | Deterministic constraint-aware sample rows | None |
@@ -38,6 +41,8 @@ Target-agnostic medallion pipeline IR, canonical **UMF 0.10.0** adapter, sibling
 
 ## Limits
 
+- Merge and append loads into an existing target need an engine that implements `TransactionalEngine` (`transaction()` and `table_columns()`). Only `DuckDbEngine` does; any other engine, including `SparkSqlEngine`, is refused with `NotImplementedError` naming the supported engines.
+- A load into an existing target refuses a removed column or a changed column type and asks for the table to be migrated first; a new model column is added with NULL on old rows. Append also refuses rows without `meta_source_checksum`, so read files with `provenance.read_delimited_file`.
 - Formatted casts read only the date or timestamp pattern: `adapter._extract_cast_pattern` accepts a plain string or a cast object's `pattern` member, and the SQL emitters try each pattern with `TRY_TO_TIMESTAMP`. Other cast options such as `dialect`, `locale`, `timezone`, `version`, and `failurePolicy` stay uninterpreted metadata.
 - The Excel review keeps every member, but not every member has a cell. Members without one (unknown members, other modules and records, the module description, core relationship metadata, the `rowCountBetween` and `pattern` quality shorthands, facets other than range, length, precision and scale) are carried in the workbook unchanged and are edited in the source document. So is text a cell cannot hold exactly (over 32,767 characters, or with control characters, carriage returns or `_xHHHH_` sequences): its cell shows a `[kept in workbook: …]` notice that can be replaced or emptied, not edited in part.
 - Renaming rewrites only the record's members and key fields. Removing or renaming searches whole words, so a column with a common name, such as `total`, is often refused.
