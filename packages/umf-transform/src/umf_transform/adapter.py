@@ -131,8 +131,8 @@ class SurvivorshipSpec:
     strategy: Any = "coalesce"
     partition_by: Any = ()
     order_by: Any = ()
-    priority_order: Any = ()
     rules: tuple[SurvivorshipRule, ...] = ()
+    priority_order: Any = ()
 
 
 @dataclass
@@ -387,15 +387,19 @@ def _parse_survivorship(ext: Mapping[str, Any]) -> SurvivorshipSpec | None:
         strategy=raw.get("strategy", "coalesce"),
         partition_by=raw.get("partitionBy", ()),
         order_by=raw.get("orderBy", ()),
-        priority_order=raw.get("priorityOrder", ()),
         rules=rules,
+        priority_order=raw.get("priorityOrder", ()),
     )
 
 
-def _key_field_id(ref: Any, module_id: Any) -> str:
-    if isinstance(ref, Mapping) and ref.get("module") == module_id:
-        return str(ref.get("element"))
-    return str(ref)
+def _names_primary_key(key_fields: Any, module_id: Any, key_ids: list[str]) -> bool:
+    if not isinstance(key_fields, list | tuple):
+        return False
+    ids = [
+        ref.get("element") if isinstance(ref, Mapping) and ref.get("module") == module_id else ref
+        for ref in key_fields
+    ]
+    return all(isinstance(i, str) for i in ids) and sorted(ids) == sorted(key_ids)
 
 
 def _ingestion_not_compiled(
@@ -408,11 +412,10 @@ def _ingestion_not_compiled(
     found: list[str] = []
     if "keyFields" in ingestion:
         key_fields = ingestion["keyFields"]
-        refs = key_fields if isinstance(key_fields, list | tuple) else [key_fields]
-        if sorted(_key_field_id(ref, module_id) for ref in refs) != sorted(key_ids):
+        if not _names_primary_key(key_fields, module_id, key_ids):
             found.append(
-                f"ingestion.keyFields {key_fields!r} differs from the field ids of the "
-                f"primary key {key_ids!r}, which is the merge key"
+                f"ingestion.keyFields {key_fields!r} is not a list of the field ids of "
+                f"the primary key {key_ids!r}, which is the merge key"
             )
     for name in ("exclusionRules", "postUpsertRules"):
         if name in ingestion:

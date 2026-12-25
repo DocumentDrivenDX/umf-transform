@@ -15,7 +15,11 @@ from umf_transform.compile import compile_documents
 from umf_transform.emitters.sql import emit_curated_sql
 
 
-def _doc(transform: dict[str, Any], derivation: dict[str, Any] | None = None) -> dict[str, Any]:
+def _doc(
+    transform: dict[str, Any],
+    derivation: dict[str, Any] | None = None,
+    key: tuple[str, ...] = ("f1", "f2"),
+) -> dict[str, Any]:
     label_ext = {"umf.transform": {"derivation": derivation}} if derivation else {}
     return {
         "umf": "0.10.0",
@@ -45,7 +49,7 @@ def _doc(transform: dict[str, Any], derivation: dict[str, Any] | None = None) ->
                             {
                                 "id": "pk",
                                 "primary": True,
-                                "fields": [{"module": "items", "element": f} for f in ("f1", "f2")],
+                                "fields": [{"module": "items", "element": f} for f in key],
                             }
                         ],
                     },
@@ -75,16 +79,18 @@ def _files(root: Path) -> dict[str, str]:
     ("doc", "field", "value"),
     [
         (_doc(_gold("latest")), "survivorship.strategy", "'latest'"),
+        (_doc(_gold("highest_priority")), "survivorship.strategy", "'highest_priority'"),
         (
             _doc({"stage": "gold", "survivorship": "latest"}),
             "survivorship",
             "'latest'",
         ),
         (_doc(_gold("coalesce", partitionBy=[])), "survivorship.partitionBy", "[]"),
+        (_doc(_gold("coalesce", partitionBy=None)), "survivorship.partitionBy", "None"),
         (
-            _doc(_gold("coalesce", orderBy="region DESC")),
+            _doc(_gold("coalesce", orderBy=[{"column": "region"}])),
             "survivorship.orderBy",
-            "'region DESC'",
+            "[{'column': 'region'}]",
         ),
         (
             _doc(_gold("coalesce", priorityOrder=["region"])),
@@ -102,6 +108,7 @@ def _files(root: Path) -> dict[str, str]:
             "'coalesce'",
         ),
         (_doc(_merge(keyFields=["f1"])), "ingestion.keyFields", "['f1']"),
+        (_doc(_merge(keyFields="f1"), key=("f1",)), "ingestion.keyFields", "'f1'"),
         (
             _doc(_merge(keyFields=["item_id", "region"])),
             "ingestion.keyFields",
