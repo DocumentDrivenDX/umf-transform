@@ -23,7 +23,7 @@ ddx:
 The UMF transformation and quality architecture splits specification ownership from runtime packaging:
 
 1. **Upstream specifications in `DocumentDrivenDX/umf`**:
-   - `umf.transform` `0.2.0` (`CONTRACT-084`, `spec/extensions/transform/`): declarative medallion pipeline vocabulary (source landing metadata, column casts/formats, derivations, survivorship, dependencies).
+   - `umf.transform` `0.2.0` (`CONTRACT-086`, `spec/extensions/transform/`): declarative medallion pipeline vocabulary (source landing metadata, column casts/formats, derivations, survivorship, dependencies).
    - `umf.quality` `0.1.0` (`CONTRACT-085`, `spec/extensions/quality/`): declarative data quality vocabulary (staged expectations, severities, generic `contextualNullability` maps, profiling hints).
    - `umf.tables` `0.1.0` (`CONTRACT-081`, `spec/extensions/tables/`): operational table lifecycle, native constraints, seeds, and command policies (kept independent of medallion batch transforms).
 2. **Two-wheel runtime workspace in `DocumentDrivenDX/umf-transform`**:
@@ -59,10 +59,11 @@ flowchart LR
 - `umf_transform.ir` defines `NodeRole`, `LogicalEdge`, `PlanNode`, and `LogicalPlan` (`topological_order()`, `fanout()`, `detect_cycle()`). It contains zero SQL dialect strings and zero dbt references.
 - `umf_transform.schema_facts` derives `ColumnTest` (`relationship`, `accepted_values`, `unique`) and `ColumnContract` directly from canonical UMF 0.10.0 records, fields, relationships, and `umf.quality` expectations. Target model resolution uses an injected `ResolveTarget` callback so core never constructs `ref(...)`, `ingested_`, or `gold_` names directly.
 - Encapsulation invariant (verified by AST import tests): neither `ir.py` nor `schema_facts.py` may import `umf_transform.emitters` or any `dbt` package.
+- Layering rule: core (`ir`, `schema_facts`) imports no emitters and no `dbt`; every other module except `adapter`, `compile`, `cli`, the package `__init__`, the emitters and the Excel review module (`excel_review`) imports none of `adapter`, emitters or `compile`; `umf_quality` never imports `umf_transform`. `tests/test_import_boundaries.py` verifies this with an AST walk that resolves relative imports.
 
 ## Sibling Emitters
 
-- **Direct SQL emitter (`emitters/sql.py`)**: builds raw-to-ingested cast expressions (honoring `castFormat` and `fallbackFormats` via `COALESCE(TRY_CAST/CAST(...))` patterns) and curated/gold derivation & survivorship SQL (`COALESCE`, joins, group-by, filters) directly from `TableTransformSpec` and `LogicalPlan`.
+- **Direct SQL emitter (`emitters/sql.py`)**: builds raw-to-ingested cast expressions (formatted dates and timestamps try each `castFormat` and `fallbackFormats` pattern with `TRY_TO_TIMESTAMP` and take the first non-null result with `COALESCE`, wrapped in `CAST(... AS DATE)` for dates; unformatted columns use `TRY_CAST`, or `CAST` for typed sources) and curated/gold derivation & survivorship SQL (`COALESCE`, joins, group-by, filters) directly from `TableTransformSpec` and `LogicalPlan`.
 - **dbt emitter (`emitters/dbt.py`)**: sibling emitter consuming `LogicalPlan`, `schema_facts`, `adapter`, and shared `emitters.sql` projection helpers to emit `dbt_project.yml`, `models/schema.yml` (with type-faithful `accepted_values` scalars, `relationships` tests, and `unique` tests for single-column record keys), and `models/<node_id>.sql` using `{{ source(...) }}` and `{{ ref(...) }}`.
 - **Databricks LDP emitter (`emitters/ldp.py`)**: sibling emitter producing `pipeline.json` and `ldp/sql/<node_id>.sql` with `CREATE OR REFRESH` datasets and inline `CONSTRAINT ... EXPECT (...) ON VIOLATION` clauses derived from each node's quality suite; it imports only core IR, adapter, shared SQL helpers, and `umf_quality`.
 
@@ -76,7 +77,7 @@ flowchart LR
 
 ## Committed-Artifact Compile Spine
 
-`umf_transform.compile.compile_documents(documents, output_dir)`:
+`umf_transform.compile.compile_documents(documents, output_dir, *, project_name="umf_pipeline")`:
 
 1. Parses all input documents via `adapter.parse_documents` and builds a validated, cycle-checked `LogicalPlan`.
 2. Emits deterministic `sql/<node_id>.sql` files in topological order.

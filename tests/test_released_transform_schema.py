@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright (c) 2026 Synaptiq
-"""Check emitted transform payloads against the released umf transform schema.
+"""Check emitted transform payloads against the pinned umf transform schema.
 
-The pinned schema lives in ``tests/schemas/transform.schema.json`` (see the
-sibling README for its provenance). Every ``umf.transform`` extension payload
+The pinned schema ships inside the package (see ``tests/schemas/README.md``
+for its provenance). It predates the released umf-v0.10.24 schema; the module
+keeps its name until the shipped copy is repinned to a release. Every ``umf.transform`` extension payload
 produced by the legacy TableSpec converter must validate against it offline.
 """
 
