@@ -14,6 +14,7 @@
 - A gold column whose derivation has only `candidates`, `joinVia` or an object-valued `expression` is refused instead of selecting a same-named column.
 - A column named `string` keeps its name on DuckDB.
 - `Decimal` input rows load into DuckDB as an exact `DECIMAL`, or as text when they need more than 38 digits, instead of `DOUBLE`.
+- `mostly` now applies in the default quality executor as it does on Spark; before, a declared `mostly` was ignored there and any unexpected value failed the check.
 
 ### Merge ingestion: ordering and key checks
 

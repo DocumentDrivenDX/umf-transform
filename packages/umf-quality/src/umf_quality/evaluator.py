@@ -41,6 +41,15 @@ class QualityExecutor(Protocol):
         ...
 
 
+def passes_threshold(evaluated: int, unexpected: int, mostly: float) -> bool:
+    """Evaluate GX ``mostly`` threshold over *evaluated* and *unexpected* counts."""
+    if mostly >= 1.0:
+        return unexpected == 0
+    if evaluated == 0:
+        return True
+    return ((evaluated - unexpected) / evaluated) >= mostly
+
+
 def _eval_column_exists(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> ExpectationResult:
     col = str(exp.kwargs["column"])
     present = any(col in row for row in rows)
@@ -55,10 +64,11 @@ def _eval_column_exists(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> 
 
 def _eval_not_null(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> ExpectationResult:
     col = str(exp.kwargs["column"])
+    mostly = float(exp.kwargs.get("mostly", 1.0))
     unexpected = sum(1 for row in rows if row.get(col) is None)
     return ExpectationResult(
         expectation=exp,
-        success=unexpected == 0,
+        success=passes_threshold(len(rows), unexpected, mostly),
         evaluated_count=len(rows),
         unexpected_count=unexpected,
     )
@@ -66,12 +76,13 @@ def _eval_not_null(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expec
 
 def _eval_in_set(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> ExpectationResult:
     col = str(exp.kwargs["column"])
+    mostly = float(exp.kwargs.get("mostly", 1.0))
     allowed = set(exp.kwargs.get("value_set") or [])
     non_null = [row.get(col) for row in rows if row.get(col) is not None]
     unexpected = sum(1 for v in non_null if v not in allowed)
     return ExpectationResult(
         expectation=exp,
-        success=unexpected == 0,
+        success=passes_threshold(len(non_null), unexpected, mostly),
         evaluated_count=len(non_null),
         unexpected_count=unexpected,
     )
@@ -99,6 +110,7 @@ def _out_of_bounds(
 
 def _eval_between(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> ExpectationResult:
     col = str(exp.kwargs["column"])
+    mostly = float(exp.kwargs.get("mostly", 1.0))
     min_val = exp.kwargs.get("min_value")
     max_val = exp.kwargs.get("max_value")
     strict_min = bool(exp.kwargs.get("strict_min", False))
@@ -113,7 +125,7 @@ def _eval_between(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expect
             unexpected += 1
     return ExpectationResult(
         expectation=exp,
-        success=unexpected == 0,
+        success=passes_threshold(len(non_null), unexpected, mostly),
         evaluated_count=len(non_null),
         unexpected_count=unexpected,
     )
@@ -121,12 +133,13 @@ def _eval_between(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expect
 
 def _eval_regex(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> ExpectationResult:
     col = str(exp.kwargs["column"])
+    mostly = float(exp.kwargs.get("mostly", 1.0))
     pattern = re.compile(str(exp.kwargs["regex"]))
     non_null = [row.get(col) for row in rows if row.get(col) is not None]
     unexpected = sum(1 for val in non_null if pattern.search(str(val)) is None)
     return ExpectationResult(
         expectation=exp,
-        success=unexpected == 0,
+        success=passes_threshold(len(non_null), unexpected, mostly),
         evaluated_count=len(non_null),
         unexpected_count=unexpected,
     )
@@ -134,6 +147,7 @@ def _eval_regex(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expectat
 
 def _eval_unique(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> ExpectationResult:
     col = str(exp.kwargs["column"])
+    mostly = float(exp.kwargs.get("mostly", 1.0))
     non_null = [row.get(col) for row in rows if row.get(col) is not None]
     seen: set[Any] = set()
     duplicates = 0
@@ -144,7 +158,7 @@ def _eval_unique(exp: Expectation, rows: Sequence[Mapping[str, Any]]) -> Expecta
             seen.add(val)
     return ExpectationResult(
         expectation=exp,
-        success=duplicates == 0,
+        success=passes_threshold(len(non_null), duplicates, mostly),
         evaluated_count=len(non_null),
         unexpected_count=duplicates,
     )
