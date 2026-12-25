@@ -6,7 +6,7 @@
 
 - `run_committed_artifacts` loads `append` and `merge` models into an existing target, on DuckDB only and in one transaction. Nothing is deleted. A new model column is added; a removed or retyped one is refused.
 - Every input row needs a file hash in `meta_source_checksum`, for merge as for append; a load without it is refused.
-- `append` skips batches whose hash the target already holds. `merge` keeps one row per primary key, chosen by `orderBy` with ties going to the new row, and records loaded hashes in `<node>__loaded` so a reloaded batch changes nothing.
+- `append` skips batches whose hash the target already holds. `merge` keeps one row per primary key, chosen by `orderBy` with ties going to the new row, and records in `<node>__loaded` the hash of each file with a row left after the batch is reduced to one row per key, so a reloaded batch changes nothing.
 - Ingested models carry `meta_source_checksum`, `meta_source_offset`, `meta_snapshot_dt` and `meta_load_dt`; the `meta_` prefix is reserved. `provenance.read_delimited_file` reads a delimited file and fills them.
 
 ### Gold columns take their declared type

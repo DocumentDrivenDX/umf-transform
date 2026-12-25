@@ -134,6 +134,15 @@ def test_load_without_upstream_hash_is_refused(
     with pytest.raises(ValueError, match=f"{mode} requires the upstream file hash"):
         _load(out, engine, [_row("1", "a", "1")])
     assert engine.table_columns("ingested_items") is None
+    _load(out, engine, _stamp([_row("1", "a", "1")], "h1"))
+    before = engine.fetch_rows("ingested_items")
+    mixed = _stamp([_row("2", "b", "1")], "h2") + _stamp([_row("1", "c", "2")], None)
+    with pytest.raises(ValueError, match=f"{mode} requires the upstream file hash"):
+        _load(out, engine, mixed)
+    assert engine.fetch_rows("ingested_items") == before
+    if mode == "merge":
+        ledger = engine.fetch_rows("ingested_items__loaded")
+        assert ledger == [{"meta_source_checksum": "h1"}]
 
 
 def test_gate_failure_leaves_target_intact(tmp_path: Path) -> None:
