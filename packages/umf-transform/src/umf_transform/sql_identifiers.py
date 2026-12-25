@@ -1,5 +1,5 @@
-# Copyright (c) 2026 Synaptiq
 # SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 Synaptiq
 
 """Checking and quoting of SQL identifiers for every emitted dialect.
 

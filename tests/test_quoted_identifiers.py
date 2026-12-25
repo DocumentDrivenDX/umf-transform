@@ -1,5 +1,5 @@
-# Copyright (c) 2026 Synaptiq
 # SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 Synaptiq
 
 """Every emitted identifier is quoted per dialect; only names UMF refuses are refused."""
 
