@@ -16,7 +16,11 @@ from umf_quality import (
     Severity,
     TabularQualityExecutor,
 )
-from umf_transform.adapter import ColumnTransform
+from umf_transform.adapter import (
+    ColumnTransform,
+    build_logical_plan,
+    parse_transform_document,
+)
 from umf_transform.compile import compile_documents
 from umf_transform.emitters.sql import sql_type_for
 
@@ -545,6 +549,12 @@ def test_shared_model_names_are_refused(
     assert all(name in str(refused.value) for name in ("commerce.orders", "commerce.customers"))
 
 
+def test_repeated_spec_is_refused() -> None:
+    spec = parse_transform_document(_orders_doc())
+    with pytest.raises(ValueError, match="share tableName"):
+        build_logical_plan([spec, spec])
+
+
 def test_source_relation_named_as_a_model_is_refused(tmp_path: Path) -> None:
     docs: list[Any] = [_orders_doc(), _customers_doc()]
     docs[1]["modules"][0]["extensions"]["umf.transform"]["nodeId"] = "Raw_Orders"
@@ -607,14 +617,29 @@ def test_gold_reads_its_source_relation_without_another_base(
         }
 
 
-def test_gold_joins_onto_its_source_relation(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("dependencies", "base"),
+    [
+        ([], "customers AS c"),
+        (["orders", "customers"], "customers AS c"),
+        (["ingested_orders"], "customers AS c"),
+        (["Orders", "Ingested_Customers"], "customers AS c"),
+        (["orders", "regions"], "regions AS c"),
+    ],
+)
+def test_gold_joins_onto_its_source_relation(
+    tmp_path: Path, dependencies: list[str], base: str
+) -> None:
     gold: Any = _customer_order_summary_doc()
     settings = gold["modules"][0]["extensions"]["umf.transform"]
-    del settings["baseTable"], settings["dependencies"]
+    del settings["baseTable"]
+    settings["dependencies"] = dependencies
     settings["source"] = {"kind": "table", "relation": "customers"}
-    compile_documents([gold, _orders_doc(), _customers_doc()], tmp_path)
+    regions: Any = _customers_doc()
+    regions["modules"][0]["extensions"]["umf.transform"]["output"]["tableName"] = "regions"
+    compile_documents([gold, _orders_doc(), _customers_doc(), regions], tmp_path)
     text = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
-    assert "FROM ingested_customers AS c\nLEFT JOIN ingested_orders AS o" in text
+    assert f"FROM ingested_{base}\nLEFT JOIN ingested_orders AS o" in text
 
 
 def test_gold_source_relation_naming_itself_is_refused(tmp_path: Path) -> None:

@@ -189,8 +189,11 @@ def render_curated_select_sql(
         projections.append(f"    {expr or col.name} AS {col.name}")
     select_body = ",\n".join(projections) if projections else "    *"
 
-    if spec.source is not None and {j.table for j in spec.joins}.issuperset(spec.dependencies):
-        fallback = spec.source.relation
+    if spec.source is not None:
+        relation = spec.source.relation
+        placed = {relation_resolver(name) for name in (relation, *(j.table for j in spec.joins))}
+        unplaced = (dep for dep in spec.dependencies if relation_resolver(dep) not in placed)
+        fallback = next(unplaced, relation)
     else:
         fallback = spec.dependencies[0] if spec.dependencies else spec.table_name
     base_source = spec.base_table or fallback

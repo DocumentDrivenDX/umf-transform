@@ -489,13 +489,14 @@ def _reject_shared_names(specs: Sequence[TableTransformSpec]) -> None:
         seen: dict[str, TableTransformSpec] = {}
         for spec in specs:
             name = getattr(spec, attr)
-            other = seen.setdefault(name.casefold(), spec)
-            if other is not spec:
+            other = seen.get(name.casefold())
+            if other is not None:
                 msg = (
                     f"documents {other.document_id!r} and {spec.document_id!r} share "
                     f"{label} {name!r} (compared without case)"
                 )
                 raise ValueError(msg)
+            seen[name.casefold()] = spec
 
 
 def build_logical_plan(specs: Sequence[TableTransformSpec]) -> LogicalPlan:

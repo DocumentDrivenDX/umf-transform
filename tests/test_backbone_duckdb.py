@@ -652,6 +652,35 @@ def test_gold_output_gets_baseline_checks_beside_curated_ones(tmp_path: Path) ->
     assert result.success and tiers == {"preferred", "standard", "enterprise"}
 
 
+@pytest.mark.parametrize(
+    ("relation", "first_total"),
+    [("Ingested_Orders", 1501), ("orders", 1501), ("raw_orders", 1500)],
+)
+def test_gold_reads_rows_from_its_source_relation(
+    tmp_path: Path, relation: str, first_total: int
+) -> None:
+    pytest.importorskip("duckdb")
+    gold: Any = _orders_doc()
+    module = gold["modules"][0]
+    module["extensions"]["umf.transform"] = {
+        "stage": "gold",
+        "output": {"tableName": "order_facts"},
+        "source": {"kind": "table", "relation": relation},
+    }
+    orders: Any = _orders_doc()
+    total = next(e for e in orders["modules"][0]["elements"] if e["id"] == "total_cents")
+    total["extensions"] = {"umf.transform": {"expression": "total_cents + 1"}}
+    compile_documents([gold, orders], tmp_path, project_name="p")
+    raw = [
+        {**row, "total_cents": int(str(row["total_cents"]))}
+        for row in _raw_commerce_inputs()["raw_orders"]
+    ]
+    result = run_committed_artifacts(tmp_path, {"raw_orders": raw})
+    totals = {r["order_id"]: r["total_cents"] for r in result.table_rows["gold_order_facts"]}
+    assert totals.keys() == {r["order_id"] for r in raw}
+    assert totals["O-101"] == first_total
+
+
 def _rename_tier(doc: Any, name: str, **settings: Any) -> Any:
     tier = next(e for e in doc["modules"][0]["elements"] if e["id"] == "tier")
     tier.pop("allowedValues")
