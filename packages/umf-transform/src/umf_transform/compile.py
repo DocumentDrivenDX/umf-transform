@@ -5,16 +5,18 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from umf_quality.baseline import generate_baseline_suite
 from umf_quality.gx_suite import export_gx_suite
-from umf_quality.models import ExpectationSuite
+from umf_quality.models import Expectation, ExpectationSuite, QualityStage
 from umf_transform.adapter import TableTransformSpec, parse_documents
 from umf_transform.emitters.dbt import emit_dbt_project
 from umf_transform.emitters.ldp import emit_ldp_project
 from umf_transform.emitters.sql import emit_sql_for_spec
+from umf_transform.ir import NodeRole
 
 
 def _write_deterministic(path: Path, content: str) -> tuple[str, int]:
@@ -53,6 +55,26 @@ def _spec_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
     return entry
 
 
+def _check_source_columns(suite: ExpectationSuite, spec: TableTransformSpec) -> ExpectationSuite:
+    """Point baseline raw-stage column checks at the columns the model reads."""
+    by_name = {col.name: col for col in spec.columns}
+    expectations: list[Expectation] = []
+    for exp in suite.expectations:
+        col = by_name.get(exp.column or "")
+        if (
+            col is not None
+            and exp.source == "baseline"
+            and exp.stage == QualityStage.RAW
+            and exp.expectation_type == "expect_column_to_exist"
+        ):
+            if col.source_column:
+                exp = replace(exp, kwargs={**exp.kwargs, "column": col.source_column})
+            elif col.expression:
+                continue
+        expectations.append(exp)
+    return replace(suite, expectations=expectations)
+
+
 def compile_documents(
     documents: Sequence[Mapping[str, Any] | str | Path],
     output_dir: str | Path,
@@ -77,6 +99,8 @@ def compile_documents(
             module_id=spec.module_id,
             context=spec.role.value,
         )
+        if spec.role == NodeRole.INGESTED:
+            suite = _check_source_columns(suite, spec)
         suites_by_node[spec.node_id] = suite
         pending_files[f"quality/{spec.table_name}.json"] = (
             json.dumps(suite.to_dict(), indent=2, sort_keys=True) + "\n"

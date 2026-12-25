@@ -580,3 +580,30 @@ def test_manifest_without_a_quality_suite_is_refused(tmp_path: Path, missing: st
     path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="recompile"):
         run_committed_artifacts(tmp_path, _raw_commerce_inputs())
+
+
+def test_raw_gate_checks_the_source_column(tmp_path: Path) -> None:
+    pytest.importorskip("duckdb")
+    doc: Any = _customers_doc()
+    module = doc["modules"][0]
+    module["extensions"]["umf.transform"]["ingestion"] = {
+        "mode": "merge",
+        "orderBy": ["signup_date"],
+    }
+    by_id = {elem["id"]: elem for elem in module["elements"]}
+    by_id["customer_id"]["extensions"] = {"umf.transform": {"sourceColumn": "cust_id"}}
+    by_id["tier"]["extensions"] = {"umf.transform": {"expression": "LOWER(plan_name)"}}
+    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+
+    rows = [
+        {"cust_id": "C-1", "plan_name": "Standard", "signup_date": "2026-01-15"},
+        {"cust_id": "C-1", "plan_name": "Preferred", "signup_date": "2026-02-20"},
+        {"cust_id": "C-2", "plan_name": "Standard", "signup_date": "2026-03-01"},
+    ]
+    result = run_committed_artifacts(tmp_path, {"raw_customers": rows})
+    kept = {r["customer_id"]: r["tier"] for r in result.table_rows["ingested_customers"]}
+    assert kept == {"C-1": "preferred", "C-2": "standard"}
+
+    renamed = [{"customer_id": r.pop("cust_id"), **r} for r in rows]
+    with pytest.raises(ValueError, match=r"raw quality check failed.*exist\(cust_id\)"):
+        run_committed_artifacts(tmp_path, {"raw_customers": renamed})
