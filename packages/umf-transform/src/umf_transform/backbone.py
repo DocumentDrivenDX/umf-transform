@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Synaptiq
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""ADR-012 committed-artifact runtime backbone.
+"""Committed-artifact runtime backbone.
 
 Consumes ONLY ``manifest.json``, committed ``sql/*.sql`` scripts, and committed
 ``quality/*.json`` expectation suites from disk after verifying SHA-256 digests.
