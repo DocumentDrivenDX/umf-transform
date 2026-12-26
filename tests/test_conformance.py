@@ -11,8 +11,10 @@ import os
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 
+from umf_transform.backbone import run_committed_artifacts
 from umf_transform.compile import compile_documents
 from umf_transform.conformance import (
     ConformanceReport,
@@ -435,6 +437,101 @@ def test_run_conformance_suite_end_to_end(commerce_artifacts: Path, spark_sessio
         {"customer_id": "C-2", "tier": "standard", "signup_date": datetime.date(2026, 2, 20)},
     ]
     assert {v for r in rows for k, v in r.items() if k.startswith("meta_")} == {None}
+
+
+def _compile_customers(out: Path, table: str, node_id: str, relation: str) -> None:
+    doc: Any = _commerce_customers_doc()
+    ext = doc["modules"][0]["extensions"]["umf.transform"]
+    ext |= {"nodeId": node_id, "output": {"tableName": table}, "source": {"relation": relation}}
+    compile_documents([doc], out)
+
+
+@pytest.mark.apache_spark
+@pytest.mark.parametrize(
+    ("table", "node_id", "relation", "input_names", "has_view"),
+    [
+        ("my-customers", "crm", "raw_customers", ["raw_customers"], True),
+        ("order", "crm", "raw_customers", ["raw_customers"], True),
+        ("sales.customers", "crm", "raw_customers", ["raw_customers"], False),
+        ("Customers", "customers", "raw_customers", ["raw_customers"], False),
+        ("Customers", "crm", "customers", ["customers"], False),
+        ("customers", "crm", "raw_customers", ["customers"], True),
+        ("customers", "crm", "raw_customers", ["raw_customers", "customers"], True),
+    ],
+)
+def test_ingested_model_runs_with_any_table_name(
+    tmp_path: Path,
+    spark_session: Any,
+    table: str,
+    node_id: str,
+    relation: str,
+    input_names: list[str],
+    has_view: bool,
+) -> None:
+    _compile_customers(tmp_path, table, node_id, relation)
+    rows = _raw_commerce_inputs()["raw_customers"]
+    inputs = {name: rows[: len(rows) - i] for i, name in enumerate(input_names)}
+    spark = SparkSqlEngine(spark_session, use_temp_views=True)
+    for engine in (DuckDbEngine(), spark):
+        model = run_committed_artifacts(tmp_path, inputs, engine=engine).table_rows[node_id]
+        assert [r["customer_id"] for r in model] == ["C-1", "C-2"]
+        assert {r["signup_date"] for r in model} == {
+            datetime.date(2026, 1, 15),
+            datetime.date(2026, 2, 20),
+        }
+        if has_view:
+            assert engine.fetch_rows(table) == model
+
+
+@pytest.mark.apache_spark
+@pytest.mark.parametrize("node_id", ["lateral", "my-crm", "`my-crm`"])
+def test_table_name_view_selects_from_any_spark_node_id(
+    tmp_path: Path, spark_session: Any, node_id: str
+) -> None:
+    _compile_customers(tmp_path, "customers", node_id, "raw_customers")
+    engine = SparkSqlEngine(spark_session, use_temp_views=True)
+    result = run_committed_artifacts(tmp_path, _raw_commerce_inputs(), engine=engine)
+    assert engine.fetch_rows("customers") == result.table_rows[node_id]
+
+
+def _customers_table_type(engine: DuckDbEngine) -> Any:
+    [row] = engine._conn.execute(
+        "SELECT table_type FROM information_schema.tables WHERE table_name = 'customers'"
+    ).fetchall()
+    return row[0]
+
+
+def test_table_name_of_a_raw_input_shows_the_model_and_runs_again(tmp_path: Path) -> None:
+    _compile_customers(tmp_path, "customers", "crm", "raw_customers")
+    rows = _raw_commerce_inputs()["raw_customers"]
+    engine = DuckDbEngine()
+    for inputs in ({"customers": rows}, {"customers": rows}, {"raw_customers": rows[:1]}):
+        model = run_committed_artifacts(tmp_path, inputs, engine=engine).table_rows["crm"]
+        assert engine.fetch_rows("customers") == model
+        assert _customers_table_type(engine) == "BASE TABLE"
+
+    fresh = DuckDbEngine()
+    run_committed_artifacts(tmp_path, {"raw_customers": rows}, engine=fresh)
+    assert _customers_table_type(fresh) == "VIEW"
+
+
+@pytest.mark.parametrize(
+    ("name", "input_names"),
+    [("customers", ["raw_customers"]), ("kä", ["raw_customers", "KÄ"])],
+)
+def test_table_name_view_keeps_a_model_table_that_took_over_a_raw_name(
+    tmp_path: Path, name: str, input_names: list[str]
+) -> None:
+    _compile_customers(tmp_path / "crm", name, "crm", "raw_customers")
+    _compile_customers(tmp_path / "model", "clients", name, "raw_customers")
+    rows = _raw_commerce_inputs()["raw_customers"]
+    engine = DuckDbEngine()
+    run_committed_artifacts(tmp_path / "crm", {name: rows}, engine=engine)
+    model = run_committed_artifacts(tmp_path / "model", {"raw_customers": rows}, engine=engine)
+    inputs = dict.fromkeys(input_names, rows[:1])
+    with pytest.raises(duckdb.CatalogException, match=name):
+        run_committed_artifacts(tmp_path / "crm", inputs, engine=engine)
+    assert engine.fetch_rows(name) == model.table_rows[name]
 
 
 def test_conformance_suite_reports_divergence_after_quality_failure(

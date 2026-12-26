@@ -245,7 +245,8 @@ def _execute_ingested_node(
     sql_text = (root / f"sql/{artifact_stem(node_id)}.sql").read_text(encoding="utf-8")
     alias_sql = (
         f"CREATE OR REPLACE VIEW {quote_spark(table_name)} AS SELECT * FROM {quote_spark(node_id)};"
-        if table_name not in nodes_by_id
+        if "." not in table_name
+        and table_name.casefold() not in {name.casefold() for name in nodes_by_id}
         else None
     )
     diagnostics: tuple[str, ...] = ()

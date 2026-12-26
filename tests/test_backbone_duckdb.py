@@ -376,6 +376,13 @@ def test_split_sql_statements_quote_and_comment_aware() -> None:
     assert '"col;name"' in stmts[1]
 
 
+def test_adapt_sql_for_duckdb_double_quotes_backtick_identifiers() -> None:
+    sql = "SELECT '`a`' AS `x``y` FROM `my \"t\"`"
+    assert adapt_sql_for_duckdb(sql) == 'SELECT \'`a`\' AS "x`y" FROM "my ""t"""'
+    for unclosed in ("SELECT `name", "SELECT `name``"):
+        assert adapt_sql_for_duckdb(unclosed) == unclosed
+
+
 def test_adapt_sql_for_duckdb_normalizes_casts_and_temporal_formats() -> None:
     src = (
         "-- comment TRY_TO_DATE(x, 'yyyy-MM-dd') STRING\n"
