@@ -26,8 +26,10 @@ from umf_quality.models import (
     Severity,
     SuiteResult,
 )
+from umf_transform.artifact_names import artifact_stem
 from umf_transform.incremental import LoadPlan, load_batch
 from umf_transform.provenance import with_provenance
+from umf_transform.sql_identifiers import quote_spark
 from umf_transform.sql_runtime import DuckDbEngine, SqlEngine
 
 
@@ -126,7 +128,7 @@ def verify_manifest_digests(artifact_dir: Path | str) -> dict[str, Any]:
 
 
 def _load_quality_suite(root: Path, table_name: str, files: Mapping[str, Any]) -> ExpectationSuite:
-    relpath = f"quality/{table_name}.json"
+    relpath = f"quality/{artifact_stem(table_name)}.json"
     if relpath not in files:
         msg = f"manifest lists no {relpath!r}; recompile the documents"
         raise ValueError(msg)
@@ -184,6 +186,15 @@ def _find_raw_rows(
     raw_inputs: Mapping[str, Sequence[Mapping[str, Any]]],
     engine: SqlEngine,
 ) -> tuple[str, Sequence[Mapping[str, Any]]]:
+    load = node.get("load")
+    if isinstance(load, Mapping):
+        relation = load.get("source_relation")
+        if not isinstance(relation, str):
+            msg = f"manifest node {node['node_id']!r} has no load source_relation; recompile the documents"
+            raise ValueError(msg)
+        if str(nodes_by_id[relation]["role"]).lower() != "source":
+            return relation, engine.fetch_rows(relation)
+
     source_ids = [
         str(dep)
         for dep in node.get("depends_on", [])
@@ -231,12 +242,13 @@ def _execute_ingested_node(
         fail_on_quality_error=fail_on_quality_error,
     )
 
-    sql_text = (root / f"sql/{node_id}.sql").read_text(encoding="utf-8")
-    alias_sql = None
-    if "." not in table_name and table_name.casefold() not in {n.casefold() for n in nodes_by_id}:
-        view = "`" + table_name.replace("`", "``") + "`"
-        relation = f"`{node_id}`" if node_id.isidentifier() else node_id
-        alias_sql = f"CREATE OR REPLACE VIEW {view} AS SELECT * FROM {relation};"
+    sql_text = (root / f"sql/{artifact_stem(node_id)}.sql").read_text(encoding="utf-8")
+    alias_sql = (
+        f"CREATE OR REPLACE VIEW {quote_spark(table_name)} AS SELECT * FROM {quote_spark(node_id)};"
+        if "." not in table_name
+        and table_name.casefold() not in {name.casefold() for name in nodes_by_id}
+        else None
+    )
     diagnostics: tuple[str, ...] = ()
     load = node.get("load")
     if isinstance(load, Mapping):
@@ -297,7 +309,7 @@ def _execute_curated_node(
 ) -> tuple[StageExecutionReport, list[dict[str, Any]]]:
     node_id = str(node["node_id"])
     role = str(node.get("role", "gold"))
-    sql_text = (root / f"sql/{node_id}.sql").read_text(encoding="utf-8")
+    sql_text = (root / f"sql/{artifact_stem(node_id)}.sql").read_text(encoding="utf-8")
     engine.execute_model(node_id, sql_text)
     rows = engine.fetch_rows(node_id)
 
@@ -356,7 +368,7 @@ def run_committed_artifacts(
         if role == "source":
             continue
 
-        sql_rel = f"sql/{nid}.sql"
+        sql_rel = f"sql/{artifact_stem(nid)}.sql"
         if sql_rel not in files:
             msg = f"missing committed SQL artifact {sql_rel!r} in manifest"
             raise ValueError(msg)

@@ -6,12 +6,14 @@ Imports strictly inward from ``ir``, ``schema_facts``, ``adapter``, and
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import yaml
 
 from umf_transform.adapter import TableTransformSpec
+from umf_transform.artifact_names import artifact_stem
 from umf_transform.emitters.sql import (
     render_curated_select_sql,
     render_ingested_select_sql,
@@ -24,6 +26,9 @@ from umf_transform.schema_facts import (
     column_tests,
     primary_key_columns,
 )
+from umf_transform.sql_identifiers import check_identifier, quote_spark, quote_spark_qualified
+
+_PLAIN_YAML = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .-]*")
 
 
 @dataclass(frozen=True)
@@ -41,7 +46,22 @@ def _yaml_scalar(value: object) -> str:
         return repr(value)
     text = str(value)
     escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+    escaped = escaped.replace("\n", "\\n").replace("\r", "\\r")
     return f'"{escaped}"'
+
+
+def _jinja_literal(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("'", "\\'")
+    escaped = escaped.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return f"'{escaped}'"
+
+
+def _yaml_name(name: str) -> str:
+    """Render a name as a YAML scalar that reads back as exactly *name*."""
+    check_identifier(name)
+    if name == name.strip() and yaml.safe_load(name) == name and _PLAIN_YAML.fullmatch(name):
+        return name
+    return _yaml_scalar(name)
 
 
 def _render_column_tests(tests: list[ColumnTest]) -> list[str]:
@@ -53,8 +73,8 @@ def _render_column_tests(tests: list[ColumnTest]) -> list[str]:
             lines.extend([
                 "          - relationships:",
                 "              arguments:",
-                f"                to: ref('{test.to_model}')",
-                f"                field: {test.to_field}",
+                f"                to: ref({_jinja_literal(test.to_model)})",
+                f"                field: {_yaml_scalar(quote_spark(test.to_field))}",
             ])
         elif test.kind == "accepted_values" and test.values is not None:
             rendered = "[" + ", ".join(_yaml_scalar(v) for v in test.values) + "]"
@@ -106,12 +126,16 @@ def _render_schema_yml(
 ) -> str:
     def resolve_target(logical_table: str) -> str | None:
         target = by_table.get(logical_table)
-        return target.node_id if target is not None else None
+        return artifact_stem(target.node_id) if target is not None else None
 
     lines = ["version: 2", "models:"]
     for spec in ordered_specs:
-        lines.append(f"  - name: {spec.node_id}")
-        lines.append(f'    description: "UMF {spec.role.value} model for {spec.table_name}"')
+        stem = artifact_stem(spec.node_id)
+        model_name = stem if yaml.safe_load(stem) == stem else _yaml_scalar(stem)
+        lines.append(f"  - name: {model_name}")
+        lines.append(
+            f"    description: {_yaml_scalar(f'UMF {spec.role.value} model for {spec.table_name}')}"
+        )
         contracts: list[ColumnContract] = column_contracts(
             spec.document, module_id=spec.module_id, context=spec.role.value
         )
@@ -124,7 +148,8 @@ def _render_schema_yml(
             continue
         lines.append("    columns:")
         for contract in contracts:
-            lines.append(f"      - name: {contract.name}")
+            lines.append(f"      - name: {_yaml_name(contract.name)}")
+            lines.append("        quote: true")
             col_tests = tests_by_col.get(contract.name, [])
             not_null = contract.not_null or contract.name in pk_columns
             if not_null or col_tests:
@@ -155,17 +180,27 @@ def _render_model_sql(
         and spec.materialization == "table"
         else spec.materialization
     )
-    config_header = f"{{{{ config(materialized='{mat}') }}}}\n\n"
+    alias = (
+        f", alias={_jinja_literal(spec.node_id)}"
+        if artifact_stem(spec.node_id) != spec.node_id
+        else ""
+    )
+    config_header = f"{{{{ config(materialized='{mat}'{alias}) }}}}\n\n"
     if spec.role == NodeRole.INGESTED and spec.source is not None:
-        source_ref = f"{{{{ source('raw', '{spec.source.relation}') }}}}"
+        relation = spec.source.relation
+        source_ref = (
+            f"{{{{ ref({_jinja_literal(artifact_stem(relation))}) }}}}"
+            if relation in by_node
+            else f"{{{{ source('raw', {_jinja_literal(relation)}) }}}}"
+        )
         return config_header + render_ingested_select_sql(spec, from_relation=source_ref) + "\n"
 
     def resolve_ref(dep: str) -> str:
         if dep in by_node:
-            return f"{{{{ ref('{dep}') }}}}"
+            return f"{{{{ ref({_jinja_literal(artifact_stem(dep))}) }}}}"
         if dep in by_table:
-            return f"{{{{ ref('{by_table[dep].node_id}') }}}}"
-        return dep
+            return f"{{{{ ref({_jinja_literal(artifact_stem(by_table[dep].node_id))}) }}}}"
+        return quote_spark_qualified(dep)
 
     return config_header + render_curated_select_sql(spec, relation_resolver=resolve_ref) + "\n"
 
@@ -188,7 +223,9 @@ def emit_dbt_project(
         "models/schema.yml": _render_schema_yml(ordered_specs, by_table),
     }
     for spec in ordered_specs:
-        files[f"models/{spec.node_id}.sql"] = _render_model_sql(spec, plan, by_table, by_node)
+        files[f"models/{artifact_stem(spec.node_id)}.sql"] = _render_model_sql(
+            spec, plan, by_table, by_node
+        )
     return DbtProjectFiles(files=dict(sorted(files.items())))
 
 

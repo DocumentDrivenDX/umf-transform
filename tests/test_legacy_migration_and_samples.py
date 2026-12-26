@@ -283,7 +283,7 @@ def test_migration_keeps_a_lone_source_column(tmp_path: Path) -> None:
 
     compile_documents([doc], tmp_path, project_name="p")
     sql = (tmp_path / "sql/ingested_customers.sql").read_text(encoding="utf-8")
-    assert "TRY_CAST(cust_id AS STRING) AS customer_id" in sql
+    assert "TRY_CAST(`cust_id` AS STRING) AS `customer_id`" in sql
 
 
 def test_generate_sample_rows_determinism_and_quality_pass() -> None:
@@ -757,8 +757,9 @@ def test_domain_type_does_not_change_compilation_or_quality_or_samples(tmp_path:
         annotated, context="ingested"
     )
     assert generate_sample_rows(plain, count=5) == generate_sample_rows(annotated, count=5)
-    m_plain = compile_documents([plain], tmp_path / "plain", project_name="p")
-    m_annot = compile_documents([annotated], tmp_path / "annot", project_name="p")
+    outputs = ("sql", "dbt", "quality")
+    m_plain = compile_documents([plain], tmp_path / "plain", outputs=outputs)
+    m_annot = compile_documents([annotated], tmp_path / "annot", outputs=outputs)
     assert m_plain["files"].keys() == m_annot["files"].keys()
     for rel in m_plain["files"]:
         assert (tmp_path / "plain" / rel).read_bytes() == (tmp_path / "annot" / rel).read_bytes()

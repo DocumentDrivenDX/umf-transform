@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -14,10 +13,20 @@ from umf_quality.baseline import generate_baseline_suite
 from umf_quality.gx_suite import export_gx_suite
 from umf_quality.models import Expectation, ExpectationSuite, QualityStage
 from umf_transform.adapter import TableTransformSpec, parse_documents
+from umf_transform.artifact_names import artifact_stem
 from umf_transform.emitters.dbt import emit_dbt_project
 from umf_transform.emitters.ldp import emit_ldp_project
 from umf_transform.emitters.sql import emit_sql_for_spec
 from umf_transform.ir import NodeRole
+
+OUTPUTS = ("sql", "dbt", "quality", "ldp")
+
+
+def _select_outputs(files: Mapping[str, str], outputs: Sequence[str]) -> dict[str, str]:
+    if not outputs or not set(outputs) <= set(OUTPUTS):
+        msg = f"outputs must be one or more of {', '.join(OUTPUTS)}; got {outputs!r}"
+        raise ValueError(msg)
+    return {path: text for path, text in files.items() if path.split("/")[0] in outputs}
 
 
 def _write_deterministic(path: Path, content: str) -> tuple[str, int]:
@@ -45,6 +54,7 @@ def _spec_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
     has_expression = any(col.expression for col in spec.columns)
     entry["load"] = {
         "mode": "merge" if merge else "append",
+        "source_relation": spec.source.relation,
         "keys": list(spec.primary_key) if merge else [],
         "order_by": ", ".join(e.sql() for e in spec.source.order_by),
         "order_columns": [e.column for e in spec.source.order_by],
@@ -69,7 +79,7 @@ def _check_source_columns(suite: ExpectationSuite, spec: TableTransformSpec) -> 
             and exp.expectation_type == "expect_column_to_exist"
         ):
             if col.source_column:
-                if not re.fullmatch(r"[\w$]+", col.source_column) or (
+                if (
                     col.source_column != col.name
                     and col.source_column.casefold() == col.name.casefold()
                 ):
@@ -86,6 +96,7 @@ def compile_documents(
     output_dir: str | Path,
     *,
     project_name: str = "umf_pipeline",
+    outputs: Sequence[str] = OUTPUTS,
 ) -> dict[str, Any]:
     """Compile canonical UMF 0.10.0 documents into deterministic SQL, dbt, and quality files."""
     specs, plan = parse_documents(documents)
@@ -94,13 +105,14 @@ def compile_documents(
 
     pending_files: dict[str, str] = {}
     suites_by_node: dict[str, ExpectationSuite] = {}
-    quality_owners: dict[str, TableTransformSpec] = {}
 
     for nid in ordered_ids:
         spec = specs_by_node.get(nid)
         if spec is None:
             continue
-        pending_files[f"sql/{spec.node_id}.sql"] = emit_sql_for_spec(spec, plan, specs_by_node)
+        pending_files[f"sql/{artifact_stem(spec.node_id)}.sql"] = emit_sql_for_spec(
+            spec, plan, specs_by_node
+        )
         suite = generate_baseline_suite(
             spec.document,
             module_id=spec.module_id,
@@ -110,30 +122,26 @@ def compile_documents(
             suite = _check_source_columns(suite, spec)
         suites_by_node[spec.node_id] = suite
         for relpath, payload in (
-            (f"quality/{spec.table_name}.json", suite.to_dict()),
-            (f"quality/{spec.table_name}.gx.json", export_gx_suite(suite)),
+            (f"quality/{artifact_stem(spec.table_name)}.json", suite.to_dict()),
+            (f"quality/{artifact_stem(spec.table_name)}.gx.json", export_gx_suite(suite)),
         ):
-            owner = quality_owners.setdefault(relpath.casefold(), spec)
-            if owner is not spec:
-                msg = (
-                    f"documents {owner.document_id!r} and {spec.document_id!r} both write {relpath!r} "
-                    "(compared without case); change one tableName"
-                )
-                raise ValueError(msg)
             pending_files[relpath] = json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
     dbt_project = emit_dbt_project(specs, plan, project_name=project_name)
     for relpath, text in dbt_project.files.items():
         pending_files[f"dbt/{relpath}"] = text
 
-    ldp_project = emit_ldp_project(
-        specs,
-        plan,
-        suites_by_node=suites_by_node,
-        pipeline_name=project_name,
-    )
-    for relpath, text in ldp_project.files.items():
-        pending_files[f"ldp/{relpath}"] = text
+    pending_files = _select_outputs(pending_files, outputs)
+
+    if "ldp" in outputs:
+        ldp_project = emit_ldp_project(
+            specs,
+            plan,
+            suites_by_node=suites_by_node,
+            pipeline_name=project_name,
+        )
+        for relpath, text in ldp_project.files.items():
+            pending_files[f"ldp/{relpath}"] = text
 
     out_root = Path(output_dir)
     _check_contained(out_root, [*pending_files, "manifest.json"])
@@ -164,4 +172,4 @@ def compile_documents(
     return manifest
 
 
-__all__ = ["compile_documents"]
+__all__ = ["OUTPUTS", "compile_documents"]

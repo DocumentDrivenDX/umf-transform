@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_merge_ordering import _doc, _field
+from test_merge_ordering import MERGE_OUTPUTS, _doc, _field
 
 from umf_transform.backbone import run_committed_artifacts
 from umf_transform.compile import compile_documents
@@ -22,7 +22,7 @@ from umf_transform.sql_runtime import DuckDbEngine, require_transactions
 
 def _compile(tmp_path: Path, doc: dict[str, Any]) -> Path:
     out = tmp_path / "compiled"
-    compile_documents([doc], out, project_name="items_pipe")
+    compile_documents([doc], out, project_name="items_pipe", outputs=MERGE_OUTPUTS)
     return out
 
 

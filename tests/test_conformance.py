@@ -472,7 +472,7 @@ def test_ingested_model_runs_with_any_table_name(
     rows = _raw_commerce_inputs()["raw_customers"]
     inputs = {name: rows[: len(rows) - i] for i, name in enumerate(input_names)}
     spark = SparkSqlEngine(spark_session, use_temp_views=True)
-    for engine, name in ((DuckDbEngine(), table), (spark, f"`{table}`")):
+    for engine in (DuckDbEngine(), spark):
         model = run_committed_artifacts(tmp_path, inputs, engine=engine).table_rows[node_id]
         assert [r["customer_id"] for r in model] == ["C-1", "C-2"]
         assert {r["signup_date"] for r in model} == {
@@ -480,11 +480,11 @@ def test_ingested_model_runs_with_any_table_name(
             datetime.date(2026, 2, 20),
         }
         if has_view:
-            assert engine.fetch_rows(name) == model
+            assert engine.fetch_rows(table) == model
 
 
 @pytest.mark.apache_spark
-@pytest.mark.parametrize("node_id", ["lateral", "`my-crm`"])
+@pytest.mark.parametrize("node_id", ["lateral", "my-crm", "`my-crm`"])
 def test_table_name_view_selects_from_any_spark_node_id(
     tmp_path: Path, spark_session: Any, node_id: str
 ) -> None:

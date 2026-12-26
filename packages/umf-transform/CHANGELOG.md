@@ -5,18 +5,18 @@
 ### Append and merge loads
 
 - `run_committed_artifacts` loads `append` and `merge` models into an existing target, on DuckDB only and in one transaction. Nothing is deleted. A new model column is added; a removed or retyped one is refused.
-- Every input row needs a file hash in `meta_source_checksum`, for merge as for append; a load without it is refused.
+- Every input row needs a file hash in `meta_source_checksum`, for merge as for append; a load without it is refused. For a model that reads another model, the input rows are the rows of that model.
 - `append` skips batches whose hash the target already holds. `merge` keeps one row per primary key, chosen by `orderBy`: duplicates within a batch that it does not decide fail the load, and a tie between the stored row and a new one goes to the new row. It records in `<node>__loaded` the hash of each file with a row left after the batch is reduced to one row per key, so a reloaded file that is recorded changes nothing. An unrecorded file stays out only if its `orderBy` values are the same on reload, which a column filled from `meta_load_dt` or `meta_snapshot_dt` does not ensure.
 - Ingested models carry `meta_source_checksum`, `meta_source_offset`, `meta_snapshot_dt` and `meta_load_dt`; the `meta_` prefix is reserved. `provenance.read_delimited_file` reads a delimited file and fills them.
 
 ### Compile, quality gates and values
 
-- A document is refused when its `nodeId` or `tableName` is `.`, `..` or contains a path separator, and compile writes nothing when an output path would leave the output directory.
+- Logical `nodeId` and `tableName` values are preserved in SQL and manifests. Artifact filenames keep ordinary lowercase ASCII names and encode other names using the reserved `_umf_` prefix and UTF-8 hex; compile writes nothing when an output path would leave the output directory.
 - Decimal `precision` and `scale` facets must be integers with precision 1 to 38 and scale 0 to precision; anything else is refused.
-- Node ids and table names must be unique across documents, ignoring case: two documents cannot share either, and one document's table name cannot be the node id of another. Table names whose quality files collide, such as `orders` and `orders.gx`, are refused too. A source relation that is the node id of a model is an upstream dependency.
-- Each non-source node in `manifest.json` has a new `table_name` key, and a run refuses a node without it or without its `quality/<table_name>.json` suite. Recompile artifacts made by an earlier version.
+- Node ids and table names must be unique across documents, ignoring case: two documents cannot share either, and one document's table name cannot be the node id of another. Filename encoding prevents quality file collisions, including `orders` and `orders.gx`. A source relation that is the node id of a model is an upstream dependency.
+- Each non-source node in `manifest.json` has a new `table_name` key, and a run refuses a node without it or without its mapped quality suite. Recompile artifacts made by an earlier version.
 - `migrate-tablespec` keeps a column's `source_column` when it is the column's only transform setting.
-- The raw-stage column check of an ingested model looks for a renamed column's `sourceColumn`, with its exact case. It is left out when `sourceColumn` differs from the target only by case, when it is quoted or qualified, and for a column computed by an expression.
+- The raw-stage column check of an ingested model looks for a renamed column's `sourceColumn`, with its exact case. It is left out when `sourceColumn` differs from the target only by case, and for a column computed by an expression. Dots and quotes in `sourceColumn` are literal characters in the name.
 - Gold output is always checked against its whole suite. Uniqueness, not-null, allowed-value and range checks now also run when the document declares a `curated` expectation, so a run that passed before can fail.
 - A gold column whose derivation has only `candidates`, `joinVia` or an object-valued `expression` is refused instead of selecting a same-named column.
 - A column named `string` keeps its name on DuckDB.
@@ -42,7 +42,8 @@
 ### Merge ingestion: ordering and key checks
 
 - `orderBy` entries may be `{column, direction, nulls}` (default `desc`, `nulls: last`); the winner per key is the first row under the equivalent SQL `ORDER BY`. A bare string still names a column. The old implicit `_load_ts` default is gone: with no `orderBy`, any key with several rows in a batch fails the run.
-- Merge requires a declared primary key (compile error otherwise). A NULL or empty key after casting, a failed cast on a key column, or duplicates that the ordering does not decide fail the run and replace nothing. The emitted SQL raises with `raise_error`, which is Spark SQL; the DuckDB runtime maps it to `error`. In the LDP output the duplicate-key rule applies per micro-batch, since the dataset is a streaming table.
+- Merge requires a declared primary key (compile error otherwise). A NULL or empty key after casting, a failed cast on a key column, or duplicates that the ordering does not decide fail the run and replace nothing. The emitted SQL raises with `raise_error`, which is Spark SQL; the DuckDB runtime maps it to `error`.
+- `compile` takes a choice of outputs (`--outputs`, `outputs=`; default `sql`, `dbt`, `quality` and `ldp`). `ldp` is refused for tables with ingestion mode `merge`: choose the outputs without it.
 - Upstream schema change needed: see `docs/upstream/transform-order-by.md`.
 
 ### Survivorship and merge settings that are not compiled

@@ -20,6 +20,7 @@ from typing import Any
 from umf_quality.spark_executor import is_connect_dataframe, select_spark_functions
 from umf_transform.backbone import run_committed_artifacts
 from umf_transform.provenance import PROVENANCE_COLUMNS
+from umf_transform.sql_identifiers import quote_spark
 from umf_transform.sql_runtime import SqlEngine, split_sql_statements
 
 _CREATE_TABLE_OR_VIEW_RE = re.compile(
@@ -314,9 +315,11 @@ class SparkSqlEngine:
             payload = normalized
         df = self._spark.createDataFrame(payload)
         if null_cols:
-            df = df.selectExpr("*", *(f"CAST(NULL AS {t}) AS {n}" for n, t in null_cols))
+            df = df.selectExpr(
+                "*", *(f"CAST(NULL AS {t}) AS {quote_spark(n)}" for n, t in null_cols)
+            )
         self._track_dataframe(df)
-        df.createOrReplaceTempView(table_name)
+        df.createOrReplaceTempView(quote_spark(table_name, limit_bytes=False))
 
     def execute_model(self, node_id: str, sql: str) -> None:
         """Split and execute committed model SQL statements via ``spark.sql``."""
@@ -335,7 +338,7 @@ class SparkSqlEngine:
 
     def fetch_rows(self, table_name: str) -> list[dict[str, Any]]:
         """Collect all rows from *table_name* as plain dicts without RDD calls."""
-        df = self._spark.table(table_name)
+        df = self._spark.table(quote_spark(table_name, limit_bytes=False))
         self._track_dataframe(df)
         columns = list(getattr(df, "columns", ()))
         return [_row_to_dict(row, columns) for row in df.collect()]
