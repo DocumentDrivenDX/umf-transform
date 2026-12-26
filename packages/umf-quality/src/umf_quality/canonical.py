@@ -248,12 +248,11 @@ def _field_baseline_expectations(
         ),
     ]
     if not is_field_nullable(field_elem, context=context):
-        null_stage = _parse_stage(context, QualityStage.INGESTED)
         out.append(
             Expectation(
                 expectation_type="expect_column_values_to_not_be_null",
                 kwargs={"column": col},
-                stage=null_stage,
+                stage=QualityStage.INGESTED,
             )
         )
     allowed = field_elem.get("allowedValues")

@@ -25,7 +25,7 @@ pip install "umf-quality[spark]"   # adds pyspark>=3.5 for the Spark executor an
 
 ## Behaviour
 
-- **Contextual nullability.** `contextualNullability` in `extensions["umf.quality"]` is a map from caller-supplied context names to nullability. It selects whether a not-null expectation is generated for that context. How a context named after a stage, and non-boolean map values, are treated is provisional pending a decision and is not part of the contract.
+- **Contextual nullability.** `contextualNullability` in `extensions["umf.quality"]` is a map from caller-supplied context names to nullability. It selects whether a not-null expectation is generated for that context. A context name never selects a stage: the not-null expectation is always in the `ingested` stage, even for a context named `raw`, `ingested`, `curated` or `any`. To place an expectation in another stage, declare it in `extensions["umf.quality"]` with an explicit `stage`. How non-boolean map values are treated is provisional pending a decision and is not part of the contract.
 - **Severity.** Each expectation has a `Severity`: `critical`, `error`, `warning`, or `info`.
 - **Stages.** Each expectation has a `QualityStage`: `raw`, `ingested`, `curated`, or `any`. Evaluating a stage runs the expectations of that stage plus every `any` expectation. Evaluating with `any` runs the whole suite.
 - **Supported expectation types.** `expect_column_to_exist`, `expect_column_values_to_not_be_null`, `expect_column_values_to_be_in_set`, `expect_column_values_to_be_between`, `expect_column_values_to_match_regex`, `expect_column_values_to_be_unique`, and `expect_table_row_count_to_be_between`. Any other type yields a failed result with an `unsupported expectation` error in `details`.

@@ -126,13 +126,18 @@ def test_baseline_suite_generation_and_staged_filtering() -> None:
     suite_raw = generate_baseline_suite(doc, context="raw")
     suite_ing = generate_baseline_suite(doc, context="ingested")
 
-    raw_not_null_cols = {
-        e.column
+    assert not [
+        e
         for e in suite_raw.for_stage(QualityStage.RAW)
         if e.expectation_type == "expect_column_values_to_not_be_null"
+    ]
+    raw_ctx_not_null_cols = {
+        e.column
+        for e in suite_raw.for_stage(QualityStage.INGESTED)
+        if e.expectation_type == "expect_column_values_to_not_be_null"
     }
-    assert "order_id" in raw_not_null_cols
-    assert "total_cents" not in raw_not_null_cols
+    assert "order_id" in raw_ctx_not_null_cols
+    assert "total_cents" not in raw_ctx_not_null_cols
 
     ing_not_null_cols = {
         e.column
@@ -143,6 +148,26 @@ def test_baseline_suite_generation_and_staged_filtering() -> None:
 
     # Deterministic re-generation
     assert suite_ing.to_dict() == generate_baseline_suite(doc, context="ingested").to_dict()
+
+
+def test_context_named_after_a_stage_does_not_select_the_stage() -> None:
+    doc = _orders_umf_document()
+    modules: Any = doc["modules"]
+    modules[0]["elements"][2]["extensions"]["umf.quality"]["contextualNullability"]["curated"] = (
+        False
+    )
+
+    for context in ("raw", "curated", "any", None):
+        suite = generate_baseline_suite(doc, context=context)
+        not_null = [
+            e
+            for e in suite.expectations
+            if e.expectation_type == "expect_column_values_to_not_be_null"
+        ]
+        assert {e.stage for e in not_null} == {QualityStage.INGESTED}
+        columns = {e.column for e in not_null}
+        assert "order_id" in columns
+        assert ("total_cents" in columns) is (context == "curated")
 
 
 def test_tabular_evaluator_pass_and_fail() -> None:
