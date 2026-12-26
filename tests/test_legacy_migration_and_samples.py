@@ -545,13 +545,18 @@ columns:
 """
 
 
-def test_migrate_cli_yaml_pack_with_dates_and_mixed_keys_is_json_safe(tmp_path: Path) -> None:
+def test_migrate_cli_yaml_pack_with_dates_and_mixed_keys_is_json_safe(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     pack = """\
 domain_types:
   mass_kg: {description: Gross mass, valid_from: 2020-01-01}
   status_code:
-    codes: {1: Active, UNK: Unknown, no: Negative}
+    codes: {"1": Active, UNK: Unknown, no: Negative}
 """
+    unquoted = pack.replace('"1"', "1")
+    assert _migrate(tmp_path, _YAML_SPEC, ("pack.yaml", unquoted))[0] == 1
+    assert "Mappings require string keys" in capsys.readouterr().err
     rc, out = _migrate(tmp_path, _YAML_SPEC, ("pack.yaml", pack))
     assert rc == 0
     defs = json.loads(out.read_text(encoding="utf-8"))["modules"][0]["extensions"]["umf.transform"][
@@ -679,7 +684,10 @@ def test_migrate_cli_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[s
         ((_YAML_SPEC, ("bad.yaml", "domain_types: [unclosed")), "not valid YAML/JSON"),
         ((_YAML_SPEC, ("list.yaml", "- a\n- b\n")), "no domain_types mapping"),
         ((_YAML_SPEC, ("empty.yaml", "")), "no domain_types mapping"),
-        ((_YAML_SPEC, ("bool.yaml", "domain_types:\n  true: {description: x}\n")), "non-string"),
+        (
+            (_YAML_SPEC, ("bool.yaml", "domain_types:\n  true: {description: x}\n")),
+            "require string keys",
+        ),
         (("a: [unclosed", good_pack), "legacy spec is not valid YAML/JSON"),
     ]
     for (spec, pack), expected in cases:

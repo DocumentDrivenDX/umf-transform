@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from umf import read_json_value
+
 from umf_quality.models import Expectation, QualityStage, Severity
-from umf_quality.yaml12 import safe_load_yaml12
 
 _LITERAL_KEYS = {
     "string": str,
@@ -25,14 +25,18 @@ _VALID_STAGES = {stage.value for stage in QualityStage}
 
 
 def load_umf_document(source: Mapping[str, Any] | str | Path) -> dict[str, Any]:
-    """Load a canonical UMF 0.10.0 document from a mapping, path, or JSON/YAML text."""
+    """Load a canonical UMF 0.10.0 document from a mapping, path, or JSON/YAML text.
+
+    Text is read by the ``umf-core`` reader: a ``.json`` path as JSON, anything
+    else as YAML 1.2. Its ``UmfCoreError`` is a ``ValueError``.
+    """
     if isinstance(source, Mapping):
         return dict(source)
     if isinstance(source, Path):
-        raw_text = source.read_text(encoding="utf-8")
-        data = json.loads(raw_text) if source.suffix == ".json" else safe_load_yaml12(raw_text)
+        fmt = "json" if source.suffix == ".json" else "yaml"
+        data = read_json_value(source.read_text(encoding="utf-8"), fmt)
     else:
-        data = safe_load_yaml12(source)
+        data = read_json_value(source, "yaml")
     if not isinstance(data, dict):
         msg = "UMF document must deserialize to a mapping"
         raise ValueError(msg)
