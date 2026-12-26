@@ -6,6 +6,10 @@
 
 - `castFormat` and `fallbackFormats` patterns are written into Spark SQL as Spark string literals: backslash and single quote are backslash-escaped. A pattern with a backslash, or a quote after a backslash, is no longer altered or able to end its literal early. The DuckDB runtime reads the escaped literal back before it translates the pattern. Quoted literals such as `'T'` now also work on Sail, which read the earlier doubled-quote form as a pattern with a bare `T`.
 
+### Nullability values must be booleans
+
+- A `contextualNullability` value that is not a boolean is refused with an error naming the field and context. Before, any value was read by truthiness, so the string `"false"` marked the field nullable.
+
 ### Append and merge loads
 
 - `run_committed_artifacts` loads `append` and `merge` models into an existing target, on DuckDB only and in one transaction. Nothing is deleted. A new model column is added; a removed or retyped one is refused.

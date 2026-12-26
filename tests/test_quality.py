@@ -121,6 +121,20 @@ def test_generic_contextual_nullability() -> None:
     assert is_field_nullable(total_cents, context="unlisted_context") is True
 
 
+@pytest.mark.parametrize("flag", ["false", "true", 0, 1, None])
+def test_non_boolean_contextual_nullability_is_refused(flag: object) -> None:
+    field = {
+        "name": "total_cents",
+        "kind": "field",
+        "nullability": "absent-allowed",
+        "extensions": {"umf.quality": {"contextualNullability": {"raw": True, "ingested": flag}}},
+    }
+
+    for context in ("ingested", "raw", None):
+        with pytest.raises(ValueError, match=r"'total_cents'.*context 'ingested'.*boolean"):
+            is_field_nullable(field, context=context)
+
+
 def test_baseline_suite_generation_and_staged_filtering() -> None:
     doc = _orders_umf_document()
     suite_raw = generate_baseline_suite(doc, context="raw")
