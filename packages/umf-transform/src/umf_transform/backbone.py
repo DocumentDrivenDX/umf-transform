@@ -190,6 +190,35 @@ def _raw_input_names(
     return None, (table_name, f"raw_{table_name}")
 
 
+def _node_raw_input_name(
+    node: Mapping[str, Any],
+    nodes_by_id: Mapping[str, Mapping[str, Any]],
+    raw_inputs: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> str | None:
+    load = node.get("load")
+    relation = load.get("source_relation") if isinstance(load, Mapping) else None
+    if (
+        isinstance(relation, str)
+        and relation in nodes_by_id
+        and str(nodes_by_id[relation].get("role", "")).lower() != "source"
+    ):
+        return None
+    return next((n for n in _raw_input_names(node, nodes_by_id)[1] if n in raw_inputs), None)
+
+
+def _merge_raw_column_types(
+    name: str, known: dict[str, str], declared: Sequence[Sequence[str]]
+) -> None:
+    for column, sql_type in declared:
+        first = known.setdefault(column.casefold(), sql_type)
+        if first != sql_type:
+            msg = (
+                f"raw input {name!r}: column {column!r} is declared as both {first} and "
+                f"{sql_type}; declare it once and compute the other column with an expression"
+            )
+            raise ValueError(msg)
+
+
 def _raw_input_types(
     nodes_by_id: Mapping[str, Mapping[str, Any]],
     raw_inputs: Mapping[str, Sequence[Mapping[str, Any]]],
@@ -203,13 +232,7 @@ def _raw_input_types(
         if "raw_types" not in node:
             msg = f"manifest node {node_id!r} has no raw_types; recompile the documents"
             raise ValueError(msg)
-        load = node.get("load")
-        if isinstance(load, Mapping):
-            relation = load.get("source_relation")
-            if isinstance(relation, str) and relation in nodes_by_id:
-                if str(nodes_by_id[relation].get("role", "")).lower() != "source":
-                    continue
-        name = next((n for n in _raw_input_names(node, nodes_by_id)[1] if n in raw_inputs), None)
+        name = _node_raw_input_name(node, nodes_by_id, raw_inputs)
         if name is None:
             continue
         declared = node["raw_types"]
@@ -226,14 +249,8 @@ def _raw_input_types(
                 f"and {second_kind} in document {doc_name!r}"
             )
             raise ValueError(msg)
-        for column, sql_type in declared or ():
-            first = known.setdefault(column.casefold(), sql_type)
-            if first != sql_type:
-                msg = (
-                    f"raw input {name!r}: column {column!r} is declared as both {first} and "
-                    f"{sql_type}; declare it once and compute the other column with an expression"
-                )
-                raise ValueError(msg)
+        if known is not None:
+            _merge_raw_column_types(name, known, declared or ())
     return types
 
 

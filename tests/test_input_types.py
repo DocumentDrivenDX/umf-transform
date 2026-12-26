@@ -216,9 +216,7 @@ def test_double_underflow_stores_zero(tmp_path: Path, value: Any) -> None:
 
 
 @pytest.mark.parametrize("value", ["1e400", "-1e400", Decimal("1e400"), 10**400])
-def test_double_finite_overflow_fails_without_storing_infinity(
-    tmp_path: Path, value: Any
-) -> None:
+def test_double_finite_overflow_fails_without_storing_infinity(tmp_path: Path, value: Any) -> None:
     compile_documents([_doc("parquet", amount={"scalarType": "float"})], tmp_path)
     engine = DuckDbEngine()
     with pytest.raises(ValueError, match="column 'amount' is DOUBLE and cannot hold"):

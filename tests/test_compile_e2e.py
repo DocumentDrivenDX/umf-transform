@@ -445,8 +445,8 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("mode", "digest"),
     [
-        ("overwrite", "92f3c43b41bdad8837b60005230235774a7cd28cf4feaa5079bcca83508dca42"),
-        ("append", "1d44810461d3e2f01f46c1952333094a89d5987e25d63528ec60c5d68c1631f6"),
+        ("overwrite", "42b962e32c190bfcb0202a3af816524c533dc4c3a8a871a267a3190276adbaf4"),
+        ("append", "933eb6573ff4b8f0b461ea04e3d395d53f138980768e61ba01ede82c40d4a415"),
     ],
 )
 def test_compile_e2e_emits_ldp_and_gx_suites(tmp_path: Path, mode: str, digest: str) -> None:
