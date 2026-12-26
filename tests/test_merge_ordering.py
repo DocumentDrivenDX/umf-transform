@@ -5,13 +5,20 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from umf_transform import cli
+from umf_transform.adapter import parse_documents
 from umf_transform.backbone import run_committed_artifacts
 from umf_transform.compile import compile_documents
+from umf_transform.emitters.ldp import emit_ldp_project
+
+MERGE_OUTPUTS = ("sql", "dbt", "quality")
 
 
 def _field(name: str, scalar: str = "string") -> dict[str, Any]:
@@ -86,7 +93,7 @@ def _row(item_id: Any, label: str, seen_at: Any, rev: Any = 1) -> dict[str, Any]
 def _run(tmp_path: Path, doc: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, str]:
     pytest.importorskip("duckdb")
     out = tmp_path / "compiled"
-    compile_documents([doc], out, project_name="items_pipe")
+    compile_documents([doc], out, project_name="items_pipe", outputs=MERGE_OUTPUTS)
     batch = [{**row, "meta_source_checksum": "h1"} for row in rows]
     result = run_committed_artifacts(out, {"raw_items": batch})
     return {str(r["item_id"]): r["label"] for r in result.table_rows["ingested_items"]}
@@ -160,7 +167,7 @@ def test_failed_cast_on_key_fails(tmp_path: Path) -> None:
 def test_failed_run_changes_nothing(tmp_path: Path) -> None:
     duckdb = pytest.importorskip("duckdb")
     out = tmp_path / "compiled"
-    compile_documents([_doc(["seen_at"])], out, project_name="items_pipe")
+    compile_documents([_doc(["seen_at"])], out, project_name="items_pipe", outputs=MERGE_OUTPUTS)
     sql = (out / "sql" / "ingested_items.sql").read_text(encoding="utf-8")
     from umf_transform.sql_runtime import adapt_sql_for_duckdb, split_sql_statements
 
@@ -237,9 +244,9 @@ def test_odd_order_by_column_is_quoted_and_runs(
     entry: Any = {"column": name} if as_mapping else name
     doc = _doc([entry], extra=name)
     quoted = "`" + name.replace("`", "``") + "`"
-    for target, text in _emitted(tmp_path / "emit", doc).items():
-        assert f"ORDER BY {quoted} DESC NULLS LAST)" in text, target
-        assert f"PARTITION BY `item_id`, {quoted}) AS _ties" in text, target
+    text = _emitted_dbt(tmp_path / "emit", doc)
+    assert f"ORDER BY {quoted} DESC NULLS LAST)" in text
+    assert f"PARTITION BY `item_id`, {quoted}) AS _ties" in text
     rows = [
         {**_row("1", "low", "1"), name: "1"},
         {**_row("1", "high", "1"), name: "7"},
@@ -270,19 +277,15 @@ def test_non_empty_string_key_passes(tmp_path: Path) -> None:
     assert _run(tmp_path, _doc(["seen_at"], key="label"), rows) == {"1": "a", "2": "b"}
 
 
-def _emitted(tmp_path: Path, doc: dict[str, Any]) -> dict[str, str]:
+def _emitted_dbt(tmp_path: Path, doc: dict[str, Any]) -> str:
     out = tmp_path / "compiled"
-    compile_documents([doc], out, project_name="items_pipe")
-    return {
-        "dbt": (out / "dbt/models/ingested_items.sql").read_text(),
-        "ldp": (out / "ldp/sql/ingested_items.sql").read_text(),
-    }
+    compile_documents([doc], out, project_name="items_pipe", outputs=MERGE_OUTPUTS)
+    return (out / "dbt/models/ingested_items.sql").read_text()
 
 
-@pytest.mark.parametrize("target", ["dbt", "ldp"])
-def test_emitters_render_ordering_and_key_checks(tmp_path: Path, target: str) -> None:
+def test_dbt_renders_ordering_and_key_checks(tmp_path: Path) -> None:
     order = [{"column": "seen_at", "direction": "asc", "nulls": "first"}, "rev"]
-    text = _emitted(tmp_path, _doc(order))[target]
+    text = _emitted_dbt(tmp_path, _doc(order))
     assert (
         "RANK() OVER (PARTITION BY `item_id` ORDER BY `seen_at` ASC NULLS FIRST,"
         " `rev` DESC NULLS LAST)" in text
@@ -293,11 +296,40 @@ def test_emitters_render_ordering_and_key_checks(tmp_path: Path, target: str) ->
     assert "WHEN _ties > 1 THEN raise_error('ingested_items: duplicate key in one batch" in text
 
 
-@pytest.mark.parametrize("target", ["dbt", "ldp"])
-def test_emitters_check_empty_string_keys_and_unordered_batches(
-    tmp_path: Path, target: str
-) -> None:
-    text = _emitted(tmp_path, _doc(None, key="label"))[target]
+def test_dbt_checks_empty_string_keys_and_unordered_batches(tmp_path: Path) -> None:
+    text = _emitted_dbt(tmp_path, _doc(None, key="label"))
     assert "(`label` IS NULL OR CAST(`label` AS STRING) = '') AS _key_bad" in text
     assert "1 AS _rk" in text
     assert "COUNT(*) OVER (PARTITION BY `label`) AS _ties" in text
+
+
+LDP_REFUSED = r"\(ldp\) .* mode merge, .* items; choose the outputs without ldp"
+
+
+def test_default_outputs_refuse_merge_tables(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    doc = tmp_path / "items.json"
+    doc.write_text(json.dumps(_doc(["seen_at"])), encoding="utf-8")
+    assert cli.main(["compile", str(doc), "--out", str(tmp_path / "c")]) == 1
+    assert re.match(f"error: .*{LDP_REFUSED}", capsys.readouterr().err)
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == [doc]
+
+
+def test_ldp_emitter_refuses_merge_tables() -> None:
+    with pytest.raises(ValueError, match=LDP_REFUSED):
+        emit_ldp_project(*parse_documents([_doc(["seen_at"])]))
+
+
+def test_cli_writes_only_the_chosen_outputs(tmp_path: Path) -> None:
+    doc = tmp_path / "items.json"
+    doc.write_text(json.dumps(_doc(["seen_at"])), encoding="utf-8")
+    out = tmp_path / "c"
+    assert cli.main(["compile", str(doc), "--out", str(out), "--outputs", "sql", "quality"]) == 0
+    assert {p.name for p in out.iterdir()} == {"manifest.json", "quality", "sql"}
+
+
+@pytest.mark.parametrize("outputs", [(), ("sql", "spark")])
+def test_unknown_or_empty_outputs_are_refused(tmp_path: Path, outputs: tuple[str, ...]) -> None:
+    with pytest.raises(ValueError, match="outputs must be one or more of sql, dbt, quality, ldp"):
+        compile_documents([_doc(["seen_at"])], tmp_path / "c", outputs=outputs)

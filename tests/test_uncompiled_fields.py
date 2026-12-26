@@ -176,7 +176,8 @@ def test_strategy_of_a_spec_built_in_code_is_refused() -> None:
 
 def test_key_fields_naming_the_primary_key_change_nothing(tmp_path: Path) -> None:
     key_fields = ["f2", {"module": "items", "element": "f1"}]
-    compile_documents([_doc(_merge())], tmp_path / "without", project_name="p")
-    compile_documents([_doc(_merge(keyFields=key_fields))], tmp_path / "with", project_name="p")
+    outputs = ("sql", "dbt", "quality")
+    compile_documents([_doc(_merge())], tmp_path / "without", outputs=outputs)
+    compile_documents([_doc(_merge(keyFields=key_fields))], tmp_path / "with", outputs=outputs)
 
     assert _files(tmp_path / "with") == _files(tmp_path / "without")

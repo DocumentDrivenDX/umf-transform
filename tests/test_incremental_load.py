@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_merge_ordering import _doc, _field, _row
+from test_merge_ordering import MERGE_OUTPUTS, _doc, _field, _row
 
 from umf_transform.backbone import run_committed_artifacts
 from umf_transform.compile import compile_documents
@@ -32,7 +32,7 @@ def _stamp(rows: list[dict[str, Any]], checksum: str | None) -> list[dict[str, A
 
 def _compiled(tmp_path: Path, doc: dict[str, Any]) -> Path:
     out = tmp_path / "compiled"
-    compile_documents([doc], out, project_name="items_pipe")
+    compile_documents([doc], out, project_name="items_pipe", outputs=MERGE_OUTPUTS)
     return out
 
 
@@ -159,7 +159,7 @@ def test_load_from_another_model_checks_the_rows_of_that_model(tmp_path: Path, m
     ext["output"] = {"tableName": "chained"}
     ext["source"] = {"relation": "ingested_items"}
     out, engine = tmp_path / "compiled", DuckDbEngine()
-    compile_documents([chained, upstream], out, project_name="items_pipe")
+    compile_documents([chained, upstream], out, outputs=MERGE_OUTPUTS)
     plain = [_row("1", "a", "1")]
     hashed = _stamp(plain, "h1")
     with pytest.raises(ValueError, match=f"{mode} requires the upstream file hash"):

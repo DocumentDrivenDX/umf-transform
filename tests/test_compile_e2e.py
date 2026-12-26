@@ -26,7 +26,7 @@ from umf_transform.compile import compile_documents
 from umf_transform.emitters.sql import sql_type_for
 
 
-def _customers_doc() -> dict[str, object]:
+def _customers_doc(mode: str = "merge") -> dict[str, object]:
     return {
         "umf": "0.10.0",
         "id": "commerce.customers",
@@ -47,7 +47,7 @@ def _customers_doc() -> dict[str, object]:
                             "relation": "raw_customers",
                         },
                         "ingestion": {
-                            "mode": "merge",
+                            "mode": mode,
                             "orderBy": ["_load_ts"],
                         },
                     }
@@ -353,8 +353,12 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
     out1 = tmp_path / "run1"
     out2 = tmp_path / "run2"
 
-    manifest1 = compile_documents(docs, out1, project_name="commerce_pipe")
-    manifest2 = compile_documents(docs, out2, project_name="commerce_pipe")
+    manifest1, manifest2 = (
+        compile_documents(
+            docs, out, project_name="commerce_pipe", outputs=("sql", "dbt", "quality")
+        )
+        for out in (out1, out2)
+    )
 
     # Byte-identical manifest and emitted artifacts
     assert (out1 / "manifest.json").read_bytes() == (out2 / "manifest.json").read_bytes()
@@ -438,12 +442,20 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
     } <= failed_types
 
 
-def test_compile_e2e_emits_ldp_and_gx_suites(tmp_path: Path) -> None:
-    docs = [_customer_order_summary_doc(), _orders_doc(), _customers_doc()]
+@pytest.mark.parametrize(
+    ("mode", "digest"),
+    [
+        ("overwrite", "92f3c43b41bdad8837b60005230235774a7cd28cf4feaa5079bcca83508dca42"),
+        ("append", "1d44810461d3e2f01f46c1952333094a89d5987e25d63528ec60c5d68c1631f6"),
+    ],
+)
+def test_compile_e2e_emits_ldp_and_gx_suites(tmp_path: Path, mode: str, digest: str) -> None:
+    docs = [_customer_order_summary_doc(), _orders_doc(), _customers_doc(mode)]
     out_dir = tmp_path / "artifacts"
     manifest = compile_documents(docs, out_dir, project_name="commerce_pipe")
 
     assert "ldp/pipeline.json" in manifest["files"]
+    assert hashlib.sha256((out_dir / "manifest.json").read_bytes()).hexdigest() == digest
     ldp_orders = (out_dir / "ldp/sql/ingested_orders.sql").read_text(encoding="utf-8")
     assert "CREATE OR REFRESH" in ldp_orders
     assert "CONSTRAINT" in ldp_orders
@@ -483,7 +495,7 @@ def test_primary_key_gets_not_null_even_when_field_is_nullable(tmp_path: Path) -
     for elem in elements:
         if elem["id"] == "tier":
             elem["nullability"] = "absent-allowed"
-    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+    compile_documents([doc], tmp_path, project_name="commerce_pipe", outputs=("dbt",))
     schema_yml = (tmp_path / "dbt/models/schema.yml").read_text(encoding="utf-8")
     block = schema_yml.split("      - name: customer_id\n", 1)[1].split("\n      - name: ", 1)[0]
     assert (
@@ -578,7 +590,7 @@ def test_shared_model_names_are_refused(
 
 @pytest.mark.parametrize(("first", "second"), [("orders", "Orders.gx"), ("orders.gx", "orders")])
 def test_quality_artifact_suffixes_do_not_collide(tmp_path: Path, first: str, second: str) -> None:
-    docs: list[Any] = [_orders_doc(), _customers_doc()]
+    docs: list[Any] = [_orders_doc(), _customers_doc("overwrite")]
     for doc, name in zip(docs, (first, second), strict=True):
         doc["modules"][0]["extensions"]["umf.transform"]["output"]["tableName"] = name
     manifest = compile_documents(docs, tmp_path)
@@ -623,7 +635,7 @@ def test_gold_source_relation_is_a_model_only_under_its_exact_node_id(
     settings["source"] = {"kind": "delimited", "relation": relation}
     docs = [_customers_doc(), _orders_doc(), gold]
     for ordered in (docs, docs[::-1]):
-        manifest = compile_documents(ordered, tmp_path, project_name="commerce_pipe")
+        manifest = compile_documents(ordered, tmp_path, outputs=("sql", "dbt", "quality"))
         nodes = {node["node_id"]: node for node in manifest["nodes"]}
         assert nodes["ingested_orders"]["role"] == "ingested"
         assert nodes["gold_customer_order_summary"]["depends_on"] == [
@@ -652,7 +664,7 @@ def test_gold_without_a_base_table_selects_from_its_first_dependency(
         del settings["joins"]
     settings["dependencies"] = dependencies
     settings["source"] = {"kind": "table", "relation": relation}
-    compile_documents([_orders_doc(), _customers_doc(), gold], tmp_path)
+    compile_documents([_orders_doc(), _customers_doc("overwrite"), gold], tmp_path)
     for folder, expected in (
         ("sql", f"`ingested_{base}`"),
         ("dbt/models", f"{{{{ ref('ingested_{base}') }}}}"),
@@ -685,13 +697,15 @@ def test_uncompiled_gold_derivation_without_an_expression_is_refused(
         **derivation,
         "expression": "COUNT(o.order_id)",
     }
-    compile_documents(docs, tmp_path, project_name="commerce_pipe")
+    compile_documents(docs, tmp_path, outputs=("sql",))
     gold_sql = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
     assert "CAST(COUNT(o.order_id) AS BIGINT) AS `order_count`" in gold_sql
 
 
 def _cust_module_doc() -> dict[str, Any]:
-    text = json.dumps(_customers_doc()).replace('"module": "customers"', '"module": "cust"')
+    text = json.dumps(_customers_doc("overwrite")).replace(
+        '"module": "customers"', '"module": "cust"'
+    )
     doc = json.loads(text)
     doc["modules"][0]["id"] = "cust"
     return doc

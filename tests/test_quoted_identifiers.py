@@ -93,7 +93,7 @@ def _module(
     }
 
 
-def _documents() -> list[dict[str, Any]]:
+def _documents(mode: str = "merge") -> list[dict[str, Any]]:
     orders = _module(
         "orders",
         ODD,
@@ -101,7 +101,7 @@ def _documents() -> list[dict[str, Any]]:
             "stage": "ingested",
             "output": {"tableName": "orders"},
             "source": {"kind": "delimited", "relation": "raw orders"},
-            "ingestion": {"mode": "merge", "orderBy": [{"column": "Order", "direction": "asc"}]},
+            "ingestion": {"mode": mode, "orderBy": [{"column": "Order", "direction": "asc"}]},
         },
         key="order-id",
         scalars={"order-id": "integer"},
@@ -135,7 +135,9 @@ ROWS = [_row("7", "b"), _row("7", "a"), _row("8", "c")]
 @pytest.fixture
 def compiled(tmp_path: Path) -> Path:
     out = tmp_path / "compiled"
-    compile_documents(_documents(), out, project_name="odd_names")
+    compile_documents(
+        _documents(), out, project_name="odd_names", outputs=("sql", "dbt", "quality")
+    )
     return out
 
 
@@ -166,13 +168,15 @@ def test_spark_sql_quotes_every_identifier(compiled: Path) -> None:
     assert "FROM `ingested_orders` AS `orders`" in gold
 
 
-def test_ldp_and_dbt_quote_every_identifier(compiled: Path) -> None:
-    ldp = _text(compiled, "ldp/sql/ingested_orders.sql")
-    assert "CREATE OR REFRESH STREAMING TABLE `ingested_orders`" in ldp
+def test_ldp_and_dbt_quote_every_identifier(compiled: Path, tmp_path: Path) -> None:
+    ldp_root = tmp_path / "ldp_output"
+    compile_documents(_documents("overwrite"), ldp_root, outputs=("ldp",))
+    ldp = _text(ldp_root, "ldp/sql/ingested_orders.sql")
+    assert "CREATE OR REFRESH MATERIALIZED VIEW `ingested_orders`" in ldp
     assert "CONSTRAINT `not_null_order_id` EXPECT (`order-id` IS NOT NULL)" in ldp
-    assert "FROM STREAM(LIVE.`raw orders`)" in ldp
+    assert "FROM LIVE.`raw orders`" in ldp
     assert "LIVE.`ingested_orders` AS `orders`" in _text(
-        compiled, f"ldp/sql/{artifact_stem('gold_order copy')}.sql"
+        ldp_root, f"ldp/sql/{artifact_stem('gold_order copy')}.sql"
     )
 
     dbt = _text(compiled, "dbt/models/ingested_orders.sql")
@@ -277,7 +281,7 @@ def test_hostile_node_id_and_key_stay_out_of_string_literals(tmp_path: Path) -> 
         key=key,
     )
     out = tmp_path / "c"
-    compile_documents([doc], out, project_name="p")
+    compile_documents([doc], out, project_name="p", outputs=("sql", "dbt", "quality"))
     node = "ingested_it\\'s"
     sql = _text(out, f"sql/{artifact_stem(node)}.sql")
     assert "CREATE OR REPLACE TABLE `ingested_it\\'s` AS" in sql
@@ -326,24 +330,32 @@ def test_hostile_logical_names_resolve_through_artifacts(tmp_path: Path) -> None
         )
     )
     root = tmp_path / "artifacts"
-    manifest = compile_documents(docs, root)
+    manifest = compile_documents(docs, root, outputs=("sql", "dbt", "quality"))
+    for doc in docs[:-1]:
+        doc["modules"][0]["extensions"]["umf.transform"]["ingestion"]["mode"] = "overwrite"
+    ldp_root = tmp_path / "ldp_output"
+    ldp_manifest = compile_documents(docs, ldp_root, outputs=("ldp",))
     paths = set(manifest["files"])
     assert len({artifact_stem(name) for name in names}) == len(names)
     assert all((root / path).resolve().is_relative_to(root.resolve()) for path in paths)
-    assert all(path.is_relative_to(root) for path in tmp_path.rglob("*") if path.is_file())
-    ldp = json.loads(_text(root, "ldp/pipeline.json"))
+    assert all(
+        path.is_relative_to(root) or path.is_relative_to(ldp_root)
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    )
+    ldp = json.loads(_text(ldp_root, "ldp/pipeline.json"))
     schema = yaml.safe_load(_text(root, "dbt/models/schema.yml"))
     for name, node in zip(names, nodes, strict=True):
         stem = artifact_stem(node)
         quality_stem = artifact_stem(name)
         assert {
             f"sql/{stem}.sql",
-            f"ldp/sql/{stem}.sql",
             f"dbt/models/{stem}.sql",
             f"quality/{quality_stem}.json",
             f"quality/{quality_stem}.gx.json",
         } <= paths
         assert f"CREATE OR REPLACE TABLE {quote_spark(node)} AS" in _text(root, f"sql/{stem}.sql")
+        assert f"ldp/sql/{stem}.sql" in ldp_manifest["files"]
         assert {"file": {"path": f"sql/{stem}.sql"}} in ldp["libraries"]
         assert any(model["name"] == stem for model in schema["models"])
     assert f"ref('{artifact_stem(nodes[1])}')" in _text(root, "dbt/models/gold_item_copy.sql")

@@ -19,6 +19,15 @@ from umf_transform.emitters.ldp import emit_ldp_project
 from umf_transform.emitters.sql import emit_sql_for_spec
 from umf_transform.ir import NodeRole
 
+OUTPUTS = ("sql", "dbt", "quality", "ldp")
+
+
+def _select_outputs(files: Mapping[str, str], outputs: Sequence[str]) -> dict[str, str]:
+    if not outputs or not set(outputs) <= set(OUTPUTS):
+        msg = f"outputs must be one or more of {', '.join(OUTPUTS)}; got {outputs!r}"
+        raise ValueError(msg)
+    return {path: text for path, text in files.items() if path.split("/")[0] in outputs}
+
 
 def _write_deterministic(path: Path, content: str) -> tuple[str, int]:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -87,6 +96,7 @@ def compile_documents(
     output_dir: str | Path,
     *,
     project_name: str = "umf_pipeline",
+    outputs: Sequence[str] = OUTPUTS,
 ) -> dict[str, Any]:
     """Compile canonical UMF 0.10.0 documents into deterministic SQL, dbt, and quality files."""
     specs, plan = parse_documents(documents)
@@ -121,14 +131,17 @@ def compile_documents(
     for relpath, text in dbt_project.files.items():
         pending_files[f"dbt/{relpath}"] = text
 
-    ldp_project = emit_ldp_project(
-        specs,
-        plan,
-        suites_by_node=suites_by_node,
-        pipeline_name=project_name,
-    )
-    for relpath, text in ldp_project.files.items():
-        pending_files[f"ldp/{relpath}"] = text
+    pending_files = _select_outputs(pending_files, outputs)
+
+    if "ldp" in outputs:
+        ldp_project = emit_ldp_project(
+            specs,
+            plan,
+            suites_by_node=suites_by_node,
+            pipeline_name=project_name,
+        )
+        for relpath, text in ldp_project.files.items():
+            pending_files[f"ldp/{relpath}"] = text
 
     out_root = Path(output_dir)
     _check_contained(out_root, [*pending_files, "manifest.json"])
@@ -159,4 +172,4 @@ def compile_documents(
     return manifest
 
 
-__all__ = ["compile_documents"]
+__all__ = ["OUTPUTS", "compile_documents"]
