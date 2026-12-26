@@ -74,3 +74,5 @@ Rows from other inputs have NULL in any of these they do not supply.
 - A decimal written as a plain JSON number with more digits than a float holds is already rounded when the source file is loaded, before any export.
 - The workbook is tested with openpyxl and with a headless LibreOffice save (where LibreOffice is installed). It has not been tested in Excel.
 - For now no upstream UMF package is used at run time: the runtime depends only on `umf-quality`, a copy of the transform schema (the released `umf-v0.10.24` schema) ships inside the package and `excel_schema` interprets it, and vocabulary versions are not enforced. This copy is meant to be replaced by the schema registered through the `umf-core` wheel.
+
+Artifact filenames use the logical name for lowercase ASCII names consisting of letters, digits, underscores and hyphens (except names beginning with a hyphen, the reserved `_umf_` prefix, or Windows device names). Other names use `_umf_` followed by lowercase UTF-8 hex. SQL and manifests preserve logical names; dbt uses mapped model names with aliases for the logical relations. A `sourceColumn` is one literal column name, including any dots or quotes.

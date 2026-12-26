@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +15,7 @@ from umf_quality.canonical import (
 )
 from umf_transform.ir import LogicalPlan, NodeRole, PlanNode
 from umf_transform.provenance import reject_reserved_columns
+from umf_transform.sql_identifiers import check_identifier, quote_spark
 
 
 @dataclass(frozen=True)
@@ -32,18 +32,11 @@ class OrderByEntry:
 
     def sql(self) -> str:
         """Render as an explicit SQL ``ORDER BY`` term."""
-        return f"{self.column} {self.direction.upper()} NULLS {self.nulls.upper()}"
-
-
-_ORDER_COLUMN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+        return f"{quote_spark(self.column)} {self.direction.upper()} NULLS {self.nulls.upper()}"
 
 
 def _order_column(name: str, context: str) -> str:
-    if not _ORDER_COLUMN_RE.fullmatch(name):
-        raise ValueError(
-            f"{context}: column {name!r} must be a plain identifier (letters, digits, underscore)"
-        )
-    return name
+    return check_identifier(name, context=f"{context}: column")
 
 
 def _parse_order_entry(item: Any, context: str) -> OrderByEntry:
@@ -208,15 +201,6 @@ def _default_node_id(table_name: str, role: NodeRole, explicit: Any) -> str:
     if role == NodeRole.INTERMEDIATE:
         return f"int_{table_name}"
     return table_name
-
-
-def _check_path_name(value: str, label: str, document_id: str) -> None:
-    if value in {"", ".", ".."} or any(ch in value for ch in "/\\\0"):
-        msg = (
-            f"document {document_id!r}: {label} {value!r} must be a plain file name "
-            "without path separators"
-        )
-        raise ValueError(msg)
 
 
 def _primary_key_fields(
@@ -534,8 +518,8 @@ def parse_transform_document(
     role = _resolve_role(ext.get("stage") or ext.get("role") or ext.get("layer"))
     node_id = _default_node_id(table_name, role, ext.get("nodeId"))
     document_id = str(doc.get("id") or module["id"])
-    _check_path_name(table_name, "tableName", document_id)
-    _check_path_name(node_id, "nodeId", document_id)
+    check_identifier(table_name, context=f"document {document_id!r}: tableName")
+    check_identifier(node_id, context=f"document {document_id!r}: nodeId")
     joins = _parse_joins(ext, document_id=document_id, table_name=table_name)
     base_table = str(ext["baseTable"]) if ext.get("baseTable") else None
     deps = _collect_dependencies(ext, base_table, joins)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +13,7 @@ from umf_quality.baseline import generate_baseline_suite
 from umf_quality.gx_suite import export_gx_suite
 from umf_quality.models import Expectation, ExpectationSuite, QualityStage
 from umf_transform.adapter import TableTransformSpec, parse_documents
+from umf_transform.artifact_names import artifact_stem
 from umf_transform.emitters.dbt import emit_dbt_project
 from umf_transform.emitters.ldp import emit_ldp_project
 from umf_transform.emitters.sql import emit_sql_for_spec
@@ -79,7 +79,7 @@ def _check_source_columns(suite: ExpectationSuite, spec: TableTransformSpec) -> 
             and exp.expectation_type == "expect_column_to_exist"
         ):
             if col.source_column:
-                if not re.fullmatch(r"[\w$]+", col.source_column) or (
+                if (
                     col.source_column != col.name
                     and col.source_column.casefold() == col.name.casefold()
                 ):
@@ -105,13 +105,14 @@ def compile_documents(
 
     pending_files: dict[str, str] = {}
     suites_by_node: dict[str, ExpectationSuite] = {}
-    quality_owners: dict[str, TableTransformSpec] = {}
 
     for nid in ordered_ids:
         spec = specs_by_node.get(nid)
         if spec is None:
             continue
-        pending_files[f"sql/{spec.node_id}.sql"] = emit_sql_for_spec(spec, plan, specs_by_node)
+        pending_files[f"sql/{artifact_stem(spec.node_id)}.sql"] = emit_sql_for_spec(
+            spec, plan, specs_by_node
+        )
         suite = generate_baseline_suite(
             spec.document,
             module_id=spec.module_id,
@@ -121,16 +122,9 @@ def compile_documents(
             suite = _check_source_columns(suite, spec)
         suites_by_node[spec.node_id] = suite
         for relpath, payload in (
-            (f"quality/{spec.table_name}.json", suite.to_dict()),
-            (f"quality/{spec.table_name}.gx.json", export_gx_suite(suite)),
+            (f"quality/{artifact_stem(spec.table_name)}.json", suite.to_dict()),
+            (f"quality/{artifact_stem(spec.table_name)}.gx.json", export_gx_suite(suite)),
         ):
-            owner = quality_owners.setdefault(relpath.casefold(), spec)
-            if owner is not spec:
-                msg = (
-                    f"documents {owner.document_id!r} and {spec.document_id!r} both write {relpath!r} "
-                    "(compared without case); change one tableName"
-                )
-                raise ValueError(msg)
             pending_files[relpath] = json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
     dbt_project = emit_dbt_project(specs, plan, project_name=project_name)

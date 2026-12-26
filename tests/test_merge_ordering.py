@@ -32,11 +32,15 @@ def _field(name: str, scalar: str = "string") -> dict[str, Any]:
     }
 
 
-def _doc(order_by: Any = None, *, key: str | None = "item_id") -> dict[str, Any]:
+def _doc(
+    order_by: Any = None, *, key: str | None = "item_id", extra: str | None = None
+) -> dict[str, Any]:
     ingestion: dict[str, Any] = {"mode": "merge"}
     if order_by is not None:
         ingestion["orderBy"] = order_by
     names = ["item_id", "label", "seen_at", "rev"]
+    extra_fields = [] if extra is None else [{**_field("extra", "integer"), "name": extra}]
+    names += [f["id"] for f in extra_fields]
     record: dict[str, Any] = {
         "id": "Item",
         "name": "Item",
@@ -74,6 +78,7 @@ def _doc(order_by: Any = None, *, key: str | None = "item_id") -> dict[str, Any]
                     _field("label"),
                     _field("seen_at", "integer"),
                     _field("rev", "integer"),
+                    *extra_fields,
                     record,
                 ],
             }
@@ -220,20 +225,45 @@ def test_bad_order_by_entry_is_rejected(tmp_path: Path, entry: dict[str, Any]) -
         compile_documents([_doc([entry])], tmp_path / "c", project_name="p")
 
 
+ODD_ORDER_COLUMNS = [
+    "seen_at DESC",
+    "seen_at; DROP TABLE orders",
+    "seen_at)",
+    "1seen_at",
+    "seen_at, order_id",
+    "seen_at -- x",
+    "seen`at",
+]
+
+
+@pytest.mark.parametrize("name", ODD_ORDER_COLUMNS)
+@pytest.mark.parametrize("as_mapping", [False, True])
+def test_odd_order_by_column_is_quoted_and_runs(
+    tmp_path: Path, name: str, as_mapping: bool
+) -> None:
+    entry: Any = {"column": name} if as_mapping else name
+    doc = _doc([entry], extra=name)
+    quoted = "`" + name.replace("`", "``") + "`"
+    text = _emitted_dbt(tmp_path / "emit", doc)
+    assert f"ORDER BY {quoted} DESC NULLS LAST)" in text
+    assert f"PARTITION BY `item_id`, {quoted}) AS _ties" in text
+    rows = [
+        {**_row("1", "low", "1"), name: "1"},
+        {**_row("1", "high", "1"), name: "7"},
+        {**_row("2", "only", "1"), name: "3"},
+    ]
+    assert _run(tmp_path / "run", doc, rows) == {"1": "high", "2": "only"}
+
+
 @pytest.mark.parametrize(
-    "entry",
-    [
-        "seen_at DESC",
-        "seen_at; DROP TABLE orders",
-        "seen_at)",
-        "1seen_at",
-        {"column": "seen_at, order_id"},
-        {"column": "seen_at -- x"},
-    ],
+    ("name", "reason"),
+    [(" ", "empty"), ("seen\x00at", "contains NUL"), ("x" * 64, "64 UTF-8 bytes")],
 )
-def test_order_by_column_must_be_a_plain_identifier(tmp_path: Path, entry: Any) -> None:
-    with pytest.raises(ValueError, match="must be a plain identifier"):
-        compile_documents([_doc([entry])], tmp_path / "c", project_name="p")
+def test_order_by_column_refused_only_by_the_upstream_rule(
+    tmp_path: Path, name: str, reason: str
+) -> None:
+    with pytest.raises(ValueError, match=reason):
+        compile_documents([_doc([{"column": name}])], tmp_path / "c", project_name="p")
 
 
 def test_empty_string_key_fails(tmp_path: Path) -> None:
@@ -257,20 +287,20 @@ def test_dbt_renders_ordering_and_key_checks(tmp_path: Path) -> None:
     order = [{"column": "seen_at", "direction": "asc", "nulls": "first"}, "rev"]
     text = _emitted_dbt(tmp_path, _doc(order))
     assert (
-        "RANK() OVER (PARTITION BY item_id ORDER BY seen_at ASC NULLS FIRST, rev DESC NULLS LAST)"
-        in text
+        "RANK() OVER (PARTITION BY `item_id` ORDER BY `seen_at` ASC NULLS FIRST,"
+        " `rev` DESC NULLS LAST)" in text
     )
-    assert "COUNT(*) OVER (PARTITION BY item_id, seen_at, rev) AS _ties" in text
-    assert "(item_id IS NULL) AS _key_bad" in text
+    assert "COUNT(*) OVER (PARTITION BY `item_id`, `seen_at`, `rev`) AS _ties" in text
+    assert "(`item_id` IS NULL) AS _key_bad" in text
     assert "WHEN _key_bad THEN raise_error('ingested_items: NULL or empty primary key" in text
     assert "WHEN _ties > 1 THEN raise_error('ingested_items: duplicate key in one batch" in text
 
 
 def test_dbt_checks_empty_string_keys_and_unordered_batches(tmp_path: Path) -> None:
     text = _emitted_dbt(tmp_path, _doc(None, key="label"))
-    assert "(label IS NULL OR CAST(label AS STRING) = '') AS _key_bad" in text
+    assert "(`label` IS NULL OR CAST(`label` AS STRING) = '') AS _key_bad" in text
     assert "1 AS _rk" in text
-    assert "COUNT(*) OVER (PARTITION BY label) AS _ties" in text
+    assert "COUNT(*) OVER (PARTITION BY `label`) AS _ties" in text
 
 
 LDP_REFUSED = r"\(ldp\) .* mode merge, .* items; choose the outputs without ldp"

@@ -11,12 +11,12 @@
 
 ### Compile, quality gates and values
 
-- A document is refused when its `nodeId` or `tableName` is `.`, `..` or contains a path separator, and compile writes nothing when an output path would leave the output directory.
+- Logical `nodeId` and `tableName` values are preserved in SQL and manifests. Artifact filenames keep ordinary lowercase ASCII names and encode other names using the reserved `_umf_` prefix and UTF-8 hex; compile writes nothing when an output path would leave the output directory.
 - Decimal `precision` and `scale` facets must be integers with precision 1 to 38 and scale 0 to precision; anything else is refused.
-- Node ids and table names must be unique across documents, ignoring case: two documents cannot share either, and one document's table name cannot be the node id of another. Table names whose quality files collide, such as `orders` and `orders.gx`, are refused too. A source relation that is the node id of a model is an upstream dependency.
-- Each non-source node in `manifest.json` has a new `table_name` key, and a run refuses a node without it or without its `quality/<table_name>.json` suite. Recompile artifacts made by an earlier version.
+- Node ids and table names must be unique across documents, ignoring case: two documents cannot share either, and one document's table name cannot be the node id of another. Filename encoding prevents quality file collisions, including `orders` and `orders.gx`. A source relation that is the node id of a model is an upstream dependency.
+- Each non-source node in `manifest.json` has a new `table_name` key, and a run refuses a node without it or without its mapped quality suite. Recompile artifacts made by an earlier version.
 - `migrate-tablespec` keeps a column's `source_column` when it is the column's only transform setting.
-- The raw-stage column check of an ingested model looks for a renamed column's `sourceColumn`, with its exact case. It is left out when `sourceColumn` differs from the target only by case, when it is quoted or qualified, and for a column computed by an expression.
+- The raw-stage column check of an ingested model looks for a renamed column's `sourceColumn`, with its exact case. It is left out when `sourceColumn` differs from the target only by case, and for a column computed by an expression. Dots and quotes in `sourceColumn` are literal characters in the name.
 - Gold output is always checked against its whole suite. Uniqueness, not-null, allowed-value and range checks now also run when the document declares a `curated` expectation, so a run that passed before can fail.
 - A gold column whose derivation has only `candidates`, `joinVia` or an object-valued `expression` is refused instead of selecting a same-named column.
 - A column named `string` keeps its name on DuckDB.
