@@ -34,7 +34,7 @@ Adopt **Option 3 (Spec-in-UMF + One Multi-Package Runtime Workspace)**.
 ### Positive
 
 - **Single authoritative schema home**: `DocumentDrivenDX/umf` continues to govern all UMF 0.10.0 extension vocabularies (`umf.tables`, `umf.transform`, `umf.quality`) without splitting specification governance across repositories.
-- **Minimal dependency footprint for quality consumers**: `batten`, `ashlar`, and `ux-builder-studio` can depend solely on `umf-quality` (pure Python + `pyyaml`) without pulling in SQL/dbt pipeline compilers.
+- **Minimal dependency footprint for quality consumers**: `batten`, `ashlar`, and `ux-builder-studio` can depend solely on `umf-quality` (Python plus the native `umf-core` wheel, which brings `pydantic`) without pulling in SQL/dbt pipeline compilers.
 - **Coordinated versioning and atomic changes**: `umf-quality` and `umf-transform` evolve together in one `uv` workspace (`scripts/check_versions.py` enforces identical versions) so cross-package contract changes land atomically in one PR and CI run.
 - **Cleanroom IP boundary**: Separating the runtime workspace from legacy `tablespec` guarantees `MIT OR Apache-2.0` licensing, zero domain-specific assumptions, and strict core/emitter encapsulation.
 
