@@ -27,7 +27,7 @@ The UMF transformation and quality architecture splits specification ownership f
    - `umf.quality` `0.1.0` (`CONTRACT-085`, `spec/extensions/quality/`): declarative data quality vocabulary (staged expectations, severities, generic `contextualNullability` maps, profiling hints).
    - `umf.tables` `0.1.0` (`CONTRACT-081`, `spec/extensions/tables/`): operational table lifecycle, native constraints, seeds, and command policies (kept independent of medallion batch transforms).
 2. **Two-wheel runtime workspace in `DocumentDrivenDX/umf-transform`**:
-   - `packages/umf-quality` (`umf-quality`): standalone pure-Python package for baseline suite synthesis, staged evaluation, and Connect-safe profiling.
+   - `packages/umf-quality` (`umf-quality`): standalone Python package for baseline suite synthesis, staged evaluation, and Connect-safe profiling. It depends on the native `umf-core` wheel (and through it pydantic), which reads its documents.
    - `packages/umf-transform` (`umf-transform`): depends on `umf-quality`, providing the target-agnostic pipeline IR, canonical UMF 0.10.0 adapter, sibling emitters, and deterministic compile spine.
 
 ```mermaid
@@ -132,7 +132,7 @@ flowchart LR
 
 Execution stays in this workspace as the host-side runtime (ADR-001; the upstream `transform` package definition assigns compilation and execution to `umf-transform`): the backbone, incremental loads, conformance, the hash ledger and transactions.
 
-Pure document semantics are to come from the UMF Rust core through the `umf-core` wheel under UMF ADR-010: document loading and validation, canonical parsing, `orderBy` normalisation, survivorship, nullability and baseline synthesis. TableSpec import is the core's `tablespec` adapter. Until then the Python implementations here (`umf_quality.yaml12` and `umf_quality.canonical` for loading, `excel_schema` for validation against the vendored schema, `legacy_tablespec` for TableSpec import, and `umf_quality.baseline` and `adapter` for semantics) are interim and are meant to be replaced, not extended.
+Pure document semantics are to come from the UMF Rust core through the `umf-core` wheel under UMF ADR-010: document loading and validation, canonical parsing, `orderBy` normalisation, survivorship, nullability and baseline synthesis. TableSpec import is the core's `tablespec` adapter. Documents are read by the core (`umf_quality.canonical.load_umf_document` delegates to `umf.read_json_value`), and the Excel import's schema check is evaluated by the core (`excel_schema` runs `umf.schema_validator` over each `umf.transform` payload with the vendored released schema). Whole-document validation (`umf.validate_document` with `umf.transform` and `umf.quality` registered) is not used yet: the core skips extension checks in a document whose core structure has errors, and the Excel review still writes shapes the core refuses (a length facet without `unit`, a unique key without `name`, relationships without multiplicities). Until then the remaining Python implementations here (`umf_quality.canonical` helpers, the payload walk in `excel_schema`, `legacy_tablespec` for TableSpec import, and `umf_quality.baseline` and `adapter` for semantics) are interim and are meant to be replaced, not extended.
 
 ## Excel Review
 
@@ -141,7 +141,7 @@ The workbook stores the whole document in a hidden `Original` sheet, checksummed
 - **Which wins**: a changed cell wins over the original; an emptied cell removes the member; the `Original` sheet is not editable.
 - **Row identity**: the `row_ref` column alone ties a row to its item. Each review sheet is an Excel table so a sort carries it. Identity is never guessed from a row's contents.
 - **Refused, not guessed**: a row without `row_ref` while an original row is missing, changed cells that hold what other changed cells of their column held, a rename or removal while the old name or id appears anywhere else, emptying required data, a formula, a number that may have been rounded, and a changed `Original` sheet or copied review sheet.
-- **Schema**: the import checks the edited settings against the released transform schema shipped in the package (`excel_schema`), and refuses only problems the original did not have.
+- **Schema**: the import checks the edited settings against the released transform schema shipped in the package, evaluated by the UMF core (`excel_schema`), and refuses only problems the original did not have.
 - **Survives other programs**: every value is text, because LibreOffice saves native booleans as formulas.
 - **Older workbooks** are read by the previous importer, unchanged. New ones require a `Review Overview` sheet, so that importer refuses them.
 

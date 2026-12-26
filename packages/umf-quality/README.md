@@ -1,11 +1,11 @@
 # umf-quality
 
-Portable declarative data quality for canonical **UMF 0.10.0** documents: baseline expectation synthesis, staged evaluation, row profiling, and Great Expectations (GX) JSON import and export. The core is pure Python and Connect-safe; Spark support is an optional extra.
+Portable declarative data quality for canonical **UMF 0.10.0** documents: baseline expectation synthesis, staged evaluation, row profiling, and Great Expectations (GX) JSON import and export. The quality code is Python and Connect-safe; documents are read through the native `umf-core` wheel; Spark support is an optional extra.
 
 ## Install
 
 ```sh
-pip install umf-quality            # core: depends only on pyyaml
+pip install umf-quality            # core: depends on umf-core (a native abi3 wheel) and, through it, pydantic
 pip install "umf-quality[spark]"   # adds pyspark>=3.5 for the Spark executor and profiler
 ```
 
@@ -32,12 +32,10 @@ pip install "umf-quality[spark]"   # adds pyspark>=3.5 for the Spark executor an
 - **GX JSON.** `export_gx_suite` writes deterministic GX suite JSON with the stage, severity, description, and source in each expectation's `meta`. `import_gx_suite` reads it back; missing stage and severity default to `ingested` and `error`, and a missing `source` defaults to `gx_import`.
 - **Spark.** `SparkNativeQualityExecutor` and `SparkNativeProfiler` are an optional reference executor and profiler; a host can supply its own through `QualityExecutor`. They use only DataFrame API calls and pick `pyspark.sql.connect.functions` for Connect DataFrames (`is_connect_dataframe`, `select_spark_functions`), so they need no JVM-only access.
 
-## Interim document loading
+## Document loading
 
-Document loading, validation, and canonical helpers in this package are interim; they are to be replaced by the umf-core wheel.
-
-- `load_umf_document` returns a UMF document dict. A mapping is shallow-copied, a `.json` `Path` is read with `json.loads`, and any other `Path` or text is parsed with a PyYAML safe loader that follows YAML 1.2 core-schema scalars, so bare `on`, `off`, `yes`, and `no` stay strings.
-- Canonical helpers: `decode_umf_literal`, `extract_baseline_expectations`, `extract_declared_expectations`, and `is_field_nullable`.
+- `load_umf_document` returns a UMF document dict. A mapping is shallow-copied. A `.json` `Path` is read as JSON, and any other `Path` or text as YAML 1.2, by the `umf-core` reader (`umf.read_json_value`): bare `on`, `off`, `yes`, and `no` stay strings. The reader refuses non-string mapping keys (quote a YAML `1:` or `true:` key), duplicate keys, YAML aliases, non-finite numbers, and integers outside the safe binary64 range (beyond 2^53 - 1 in magnitude); its `UmfCoreError` is a `ValueError`.
+- Canonical helpers, interim until the UMF core provides them: `decode_umf_literal`, `extract_baseline_expectations`, `extract_declared_expectations`, and `is_field_nullable`.
 
 ## Limits
 

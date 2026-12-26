@@ -12,11 +12,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import yaml
+from umf import read_json_value
 
 from umf_quality.baseline import generate_baseline_suite
 from umf_quality.evaluator import TabularQualityExecutor
-from umf_quality.yaml12 import safe_load_yaml12
 from umf_transform.backbone import verify_manifest_digests
 from umf_transform.bootstrap import bootstrap_from_rows
 from umf_transform.compile import compile_documents
@@ -201,8 +200,8 @@ def _run_validate(args: argparse.Namespace) -> int:
 def _load_yaml_mapping_file(path: Path, what: str) -> Any:
     """Read a JSON/YAML file, raising ``ValueError`` with a CLI-ready message."""
     try:
-        return safe_load_yaml12(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+        return read_json_value(path.read_text(encoding="utf-8"), "yaml")
+    except ValueError as exc:
         msg = f"{what} is not valid YAML/JSON: {path}: {exc}"
         raise ValueError(msg) from exc
 
@@ -221,12 +220,6 @@ def _load_domain_packs(paths: Sequence[str]) -> dict[str, Any]:
             msg = f"domain pack has no domain_types mapping: {pack_path}"
             raise ValueError(msg)
         for name, definition in pack["domain_types"].items():
-            if not isinstance(name, str):
-                msg = (
-                    f"domain pack {pack_path} has a non-string domain type name {name!r}: "
-                    "quote it so YAML does not read it as a boolean or number"
-                )
-                raise ValueError(msg)
             if name in merged and merged[name] != definition:
                 msg = (
                     f"domain type {name!r} is defined differently by {origin[name]} and {pack_path}"

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Documents are read by the UMF core
+
+- `umf-quality` and `umf-transform` depend on `umf-core` (`>=0.10.24,<0.11`), UMF's Rust core as a native abi3 wheel, which brings `pydantic`. `umf-quality` no longer depends on `pyyaml`; `umf-transform` still does, for the dbt output.
+- `load_umf_document` and the CLI's reading of domain packs and legacy TableSpecs use the core reader. YAML 1.2 scalars are read as before (bare `on`, `off`, `yes`, `no` stay strings). New refusals, as `ValueError`: non-string mapping keys (an unquoted YAML `1:` or `true:` key used to be accepted; quote it), duplicate keys (a JSON file or YAML used to keep the last value), YAML aliases, `.inf` and `.nan`, and integers beyond 2^53 - 1 in magnitude. A JSON number too large for a float is refused instead of becoming infinity.
+- `umf_quality.yaml12` is removed.
+- The Excel import's schema check is evaluated by the core's schema validator instead of this package's own reading of the schema. It refuses the same edits; its messages are the core's, for example `umf.transform.source must have required property 'kind'` instead of `umf.transform.source needs kind`.
+
 ### Append and merge loads
 
 - `run_committed_artifacts` loads `append` and `merge` models into an existing target, on DuckDB only and in one transaction. Nothing is deleted. A new model column is added; a removed or retyped one is refused.

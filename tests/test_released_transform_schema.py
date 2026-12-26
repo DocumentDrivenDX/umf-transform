@@ -136,14 +136,23 @@ def _variants(value: object) -> list[object]:
     return found
 
 
-def test_runtime_check_agrees_with_jsonschema() -> None:
-    reference = Draft202012Validator(SCHEMA)
-    payloads = [p for doc in _converted_documents() for _, _, p in _transform_payloads(doc)]
-    payloads.append(every_setting_document()["modules"][0]["extensions"]["umf.transform"])
+def test_core_check_agrees_with_jsonschema() -> None:
+    scopes = {"module": "moduleTransform", "element": "elementTransform"}
+    references = {
+        scope: Draft202012Validator({"$ref": f"#/$defs/{scope}", "$defs": SCHEMA["$defs"]})
+        for scope in scopes.values()
+    }
+    payloads = [
+        (scopes[kind], p)
+        for doc in _converted_documents()
+        for kind, _, p in _transform_payloads(doc)
+    ]
+    every = every_setting_document()["modules"][0]["extensions"]["umf.transform"]
+    payloads.append(("moduleTransform", every))
     checked = 0
-    for payload in payloads:
+    for scope, payload in payloads:
         for variant in [payload, *_variants(payload)]:
-            ours = next(problems(variant, SCHEMA, ""), None) is None
-            assert ours == reference.is_valid(variant), variant
+            ours = next(problems(variant, scope), None) is None
+            assert ours == references[scope].is_valid(variant), variant
             checked += 1
     assert checked > 1000
