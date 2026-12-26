@@ -96,14 +96,14 @@ flowchart LR
 
 ## Committed-Artifact Compile Spine
 
-`umf_transform.compile.compile_documents(documents, output_dir, *, project_name="umf_pipeline", outputs=OUTPUTS)` writes the outputs chosen with `outputs` (`sql`, `dbt`, `quality`, `ldp`; default all four):
+`umf_transform.compile.compile_documents(documents, output_dir, *, project_name="umf_pipeline", outputs=OUTPUTS)` writes the outputs chosen with `outputs` (`sql`, `dbt`, `quality`, `ldp`; default all four). Artifact filenames map every logical name through `artifact_names.artifact_stem`: a name that is already a safe lowercase identifier (`[a-z0-9_][a-z0-9_-]*`, excluding Windows device names like `con` and the reserved `_umf_` prefix) keeps its spelling; any other UMF-legal name becomes `_umf_` followed by the UTF-8 hex encoding of its bytes, so stems stay injective and portable across filesystems. Below, `<stem>` denotes `artifact_stem` applied to the referenced name:
 
 1. Parses all input documents via `adapter.parse_documents` and builds a validated, cycle-checked `LogicalPlan`.
-2. Emits deterministic `sql/<node_id>.sql` files in topological order.
-3. Emits a complete `dbt/` project (`dbt_project.yml`, `models/sources.yml`, `models/schema.yml`, `models/<node_id>.sql`).
-4. Synthesizes `quality/<table_name>.json` expectation suites and matching `quality/<table_name>.gx.json` Great Expectations exports via `umf_quality.baseline` and `umf_quality.gx_suite`.
-5. Emits a Databricks LDP project (`ldp/pipeline.json` plus `ldp/sql/<node_id>.sql` with inline dataset constraints).
-6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact. Each non-source node records its `table_name`, which names its `quality/<table_name>.json` suite; node ids and table names must be unique, ignoring case, and no table name may be the node id of another model; no two models may write the same quality file.
+2. Emits deterministic `sql/<stem of node_id>.sql` files in topological order.
+3. Emits a complete `dbt/` project (`dbt_project.yml`, `models/sources.yml`, `models/schema.yml`, `models/<stem of node_id>.sql`).
+4. Synthesizes `quality/<stem of table_name>.json` expectation suites and matching `quality/<stem of table_name>.gx.json` Great Expectations exports via `umf_quality.baseline` and `umf_quality.gx_suite`.
+5. Emits a Databricks LDP project (`ldp/pipeline.json` plus `ldp/sql/<stem of node_id>.sql` with inline dataset constraints).
+6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact. Each non-source node records its `table_name`, whose stem names its `quality/<stem of table_name>.json` suite; node ids and table names must be unique, ignoring case, and no table name may be the node id of another model; no two models may write the same quality file.
 
 ## Incremental Load and Provenance
 
