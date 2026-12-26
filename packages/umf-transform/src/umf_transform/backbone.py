@@ -196,6 +196,7 @@ def _raw_input_types(
 ) -> dict[str, dict[str, str] | None]:
     """Declared column types per raw input that a model reads; ``None`` for a text source."""
     types: dict[str, dict[str, str] | None] = {}
+    owners: dict[str, str] = {}
     for node_id, node in nodes_by_id.items():
         if str(node.get("role", "")).lower() != "ingested":
             continue
@@ -212,9 +213,18 @@ def _raw_input_types(
         if name is None:
             continue
         declared = node["raw_types"]
-        known = types.setdefault(name, None if declared is None else {})
+        doc_name = str(node.get("document_id") or node_id)
+        if name not in types:
+            types[name] = None if declared is None else {}
+            owners[name] = doc_name
+        known = types[name]
         if (known is None) != (declared is None):
-            msg = f"raw input {name!r} is a text source in one document and a typed one in another"
+            first_kind = "a text source" if known is None else "a typed source"
+            second_kind = "a text source" if declared is None else "a typed source"
+            msg = (
+                f"raw input {name!r} is {first_kind} in document {owners[name]!r} "
+                f"and {second_kind} in document {doc_name!r}"
+            )
             raise ValueError(msg)
         for column, sql_type in declared or ():
             first = known.setdefault(column.casefold(), sql_type)

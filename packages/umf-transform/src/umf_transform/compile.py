@@ -47,7 +47,7 @@ def _check_contained(out_root: Path, relpaths: Iterable[str]) -> None:
 def _spec_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
     if spec is None:
         return {}
-    entry: dict[str, Any] = {"table_name": spec.table_name}
+    entry: dict[str, Any] = {"table_name": spec.table_name, "document_id": spec.document_id}
     if spec.role == NodeRole.INGESTED:
         entry["raw_types"] = raw_column_types(spec)
     if spec.source is None or spec.source.mode not in {"incremental", "append"}:

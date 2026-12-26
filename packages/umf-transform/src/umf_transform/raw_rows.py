@@ -26,19 +26,27 @@ def _text(value: Any) -> str:
     return str(value)
 
 
-def _exact(value: Any, precision: int, scale: int) -> decimal.Decimal:
+def _decimal(value: Any, precision: int, scale: int) -> decimal.Decimal:
     number = decimal.Decimal(value if isinstance(value, int) else str(value))
     if not number.is_finite():
         raise ValueError(value)
-    context = decimal.Context(prec=precision, traps=[decimal.Inexact, decimal.InvalidOperation])
+    context = decimal.Context(
+        prec=precision,
+        rounding=decimal.ROUND_HALF_UP,
+        traps=[decimal.InvalidOperation],
+    )
     return number.quantize(decimal.Decimal((0, (1,), -scale)), context=context)
 
 
 def _bigint(value: Any) -> int:
-    number = int(_exact(value, 19, 0))
-    if not -(2**63) <= number < 2**63:
+    number = decimal.Decimal(value if isinstance(value, int) else str(value))
+    if not number.is_finite():
+        raise ValueError(value)
+    context = decimal.Context(prec=19, traps=[decimal.Inexact, decimal.InvalidOperation])
+    whole = int(number.quantize(decimal.Decimal(1), context=context))
+    if not -(2**63) <= whole < 2**63:
         raise OverflowError(value)
-    return number
+    return whole
 
 
 def _double(value: Any) -> float:
@@ -92,7 +100,7 @@ _CONVERTERS: dict[str, Callable[[Any], Any]] = {
 def _converter(sql_type: str) -> Callable[[Any], Any]:
     sized = re.fullmatch(r"DECIMAL\((\d+), (\d+)\)", sql_type)
     if sized:
-        return partial(_exact, precision=int(sized[1]), scale=int(sized[2]))
+        return partial(_decimal, precision=int(sized[1]), scale=int(sized[2]))
     return _CONVERTERS[sql_type]
 
 
