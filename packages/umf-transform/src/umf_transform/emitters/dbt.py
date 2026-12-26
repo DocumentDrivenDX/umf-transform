@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import yaml
 
 from umf_transform.adapter import TableTransformSpec
+from umf_transform.artifact_names import artifact_stem
 from umf_transform.emitters.sql import (
     render_curated_select_sql,
     render_ingested_select_sql,
@@ -51,6 +52,7 @@ def _yaml_scalar(value: object) -> str:
 
 def _jinja_literal(text: str) -> str:
     escaped = text.replace("\\", "\\\\").replace("'", "\\'")
+    escaped = escaped.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
     return f"'{escaped}'"
 
 
@@ -124,12 +126,16 @@ def _render_schema_yml(
 ) -> str:
     def resolve_target(logical_table: str) -> str | None:
         target = by_table.get(logical_table)
-        return target.node_id if target is not None else None
+        return artifact_stem(target.node_id) if target is not None else None
 
     lines = ["version: 2", "models:"]
     for spec in ordered_specs:
-        lines.append(f"  - name: {spec.node_id}")
-        lines.append(f'    description: "UMF {spec.role.value} model for {spec.table_name}"')
+        stem = artifact_stem(spec.node_id)
+        model_name = stem if yaml.safe_load(stem) == stem else _yaml_scalar(stem)
+        lines.append(f"  - name: {model_name}")
+        lines.append(
+            f"    description: {_yaml_scalar(f'UMF {spec.role.value} model for {spec.table_name}')}"
+        )
         contracts: list[ColumnContract] = column_contracts(
             spec.document, module_id=spec.module_id, context=spec.role.value
         )
@@ -174,16 +180,26 @@ def _render_model_sql(
         and spec.materialization == "table"
         else spec.materialization
     )
-    config_header = f"{{{{ config(materialized='{mat}') }}}}\n\n"
+    alias = (
+        f", alias={_jinja_literal(spec.node_id)}"
+        if artifact_stem(spec.node_id) != spec.node_id
+        else ""
+    )
+    config_header = f"{{{{ config(materialized='{mat}'{alias}) }}}}\n\n"
     if spec.role == NodeRole.INGESTED and spec.source is not None:
-        source_ref = f"{{{{ source('raw', {_jinja_literal(spec.source.relation)}) }}}}"
+        relation = spec.source.relation
+        source_ref = (
+            f"{{{{ ref({_jinja_literal(artifact_stem(relation))}) }}}}"
+            if relation in by_node
+            else f"{{{{ source('raw', {_jinja_literal(relation)}) }}}}"
+        )
         return config_header + render_ingested_select_sql(spec, from_relation=source_ref) + "\n"
 
     def resolve_ref(dep: str) -> str:
         if dep in by_node:
-            return f"{{{{ ref({_jinja_literal(dep)}) }}}}"
+            return f"{{{{ ref({_jinja_literal(artifact_stem(dep))}) }}}}"
         if dep in by_table:
-            return f"{{{{ ref({_jinja_literal(by_table[dep].node_id)}) }}}}"
+            return f"{{{{ ref({_jinja_literal(artifact_stem(by_table[dep].node_id))}) }}}}"
         return quote_spark_qualified(dep)
 
     return config_header + render_curated_select_sql(spec, relation_resolver=resolve_ref) + "\n"
@@ -207,7 +223,9 @@ def emit_dbt_project(
         "models/schema.yml": _render_schema_yml(ordered_specs, by_table),
     }
     for spec in ordered_specs:
-        files[f"models/{spec.node_id}.sql"] = _render_model_sql(spec, plan, by_table, by_node)
+        files[f"models/{artifact_stem(spec.node_id)}.sql"] = _render_model_sql(
+            spec, plan, by_table, by_node
+        )
     return DbtProjectFiles(files=dict(sorted(files.items())))
 
 

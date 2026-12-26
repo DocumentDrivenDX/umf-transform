@@ -19,6 +19,7 @@ from typing import Any
 from umf_quality.baseline import generate_baseline_suite
 from umf_quality.models import Expectation, ExpectationSuite, QualityStage, Severity
 from umf_transform.adapter import TableTransformSpec
+from umf_transform.artifact_names import artifact_stem
 from umf_transform.emitters.sql import (
     render_curated_select_sql,
     render_ingested_select_sql,
@@ -224,7 +225,12 @@ def _render_dataset_sql(
         from_rel = spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
         is_streaming = spec.source is not None and spec.source.mode == "incremental"
         dataset_kind = "STREAMING TABLE" if is_streaming else "MATERIALIZED VIEW"
-        live_source = f"STREAM(LIVE.{qq(from_rel)})" if is_streaming else f"LIVE.{qq(from_rel)}"
+        quoted = (
+            q(from_rel)
+            if from_rel == f"raw_{spec.table_name}" or from_rel in by_node
+            else qq(from_rel)
+        )
+        live_source = f"STREAM(LIVE.{quoted})" if is_streaming else f"LIVE.{quoted}"
         select_sql = render_ingested_select_sql(spec, from_relation=live_source)
     else:
         dataset_kind = (
@@ -277,7 +283,7 @@ def emit_ldp_project(
     for spec in ordered_specs:
         exps = _expectations_for_spec(spec, suites_by_node)
         constraints = derive_ldp_constraints(exps, error_action=error_action)
-        sql_path = f"sql/{spec.node_id}.sql"
+        sql_path = f"sql/{artifact_stem(spec.node_id)}.sql"
         sql_text, mat_slug = _render_dataset_sql(spec, constraints, by_node, by_table)
         files[sql_path] = sql_text
         libraries.append({"file": {"path": sql_path}})

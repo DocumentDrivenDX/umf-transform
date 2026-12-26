@@ -26,6 +26,7 @@ from umf_quality.models import (
     Severity,
     SuiteResult,
 )
+from umf_transform.artifact_names import artifact_stem
 from umf_transform.incremental import LoadPlan, load_batch
 from umf_transform.provenance import with_provenance
 from umf_transform.sql_identifiers import quote_spark
@@ -127,7 +128,7 @@ def verify_manifest_digests(artifact_dir: Path | str) -> dict[str, Any]:
 
 
 def _load_quality_suite(root: Path, table_name: str, files: Mapping[str, Any]) -> ExpectationSuite:
-    relpath = f"quality/{table_name}.json"
+    relpath = f"quality/{artifact_stem(table_name)}.json"
     if relpath not in files:
         msg = f"manifest lists no {relpath!r}; recompile the documents"
         raise ValueError(msg)
@@ -241,7 +242,7 @@ def _execute_ingested_node(
         fail_on_quality_error=fail_on_quality_error,
     )
 
-    sql_text = (root / f"sql/{node_id}.sql").read_text(encoding="utf-8")
+    sql_text = (root / f"sql/{artifact_stem(node_id)}.sql").read_text(encoding="utf-8")
     alias_sql = (
         f"CREATE OR REPLACE VIEW {quote_spark(table_name)} AS SELECT * FROM {quote_spark(node_id)};"
         if table_name not in nodes_by_id
@@ -307,7 +308,7 @@ def _execute_curated_node(
 ) -> tuple[StageExecutionReport, list[dict[str, Any]]]:
     node_id = str(node["node_id"])
     role = str(node.get("role", "gold"))
-    sql_text = (root / f"sql/{node_id}.sql").read_text(encoding="utf-8")
+    sql_text = (root / f"sql/{artifact_stem(node_id)}.sql").read_text(encoding="utf-8")
     engine.execute_model(node_id, sql_text)
     rows = engine.fetch_rows(node_id)
 
@@ -366,7 +367,7 @@ def run_committed_artifacts(
         if role == "source":
             continue
 
-        sql_rel = f"sql/{nid}.sql"
+        sql_rel = f"sql/{artifact_stem(nid)}.sql"
         if sql_rel not in files:
             msg = f"missing committed SQL artifact {sql_rel!r} in manifest"
             raise ValueError(msg)

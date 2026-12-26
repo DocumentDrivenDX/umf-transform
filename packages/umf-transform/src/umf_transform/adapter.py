@@ -203,15 +203,6 @@ def _default_node_id(table_name: str, role: NodeRole, explicit: Any) -> str:
     return table_name
 
 
-def _check_path_name(value: str, label: str, document_id: str) -> None:
-    if value in {"", ".", ".."} or any(ch in value for ch in "/\\\0"):
-        msg = (
-            f"document {document_id!r}: {label} {value!r} must be a plain file name "
-            "without path separators"
-        )
-        raise ValueError(msg)
-
-
 def _primary_key_fields(
     record: Mapping[str, Any] | None,
     module: Mapping[str, Any],
@@ -527,8 +518,8 @@ def parse_transform_document(
     role = _resolve_role(ext.get("stage") or ext.get("role") or ext.get("layer"))
     node_id = _default_node_id(table_name, role, ext.get("nodeId"))
     document_id = str(doc.get("id") or module["id"])
-    _check_path_name(table_name, "tableName", document_id)
-    _check_path_name(node_id, "nodeId", document_id)
+    check_identifier(table_name, context=f"document {document_id!r}: tableName")
+    check_identifier(node_id, context=f"document {document_id!r}: nodeId")
     joins = _parse_joins(ext, document_id=document_id, table_name=table_name)
     base_table = str(ext["baseTable"]) if ext.get("baseTable") else None
     deps = _collect_dependencies(ext, base_table, joins)

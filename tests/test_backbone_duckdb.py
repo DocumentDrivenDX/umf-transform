@@ -631,10 +631,13 @@ def test_raw_gate_checks_the_source_column(tmp_path: Path) -> None:
     ("source", "header"),
     [
         ("CUSTOMER_ID", "customer_id"),
-        ('"customer_id"', "customer_id"),
-        ("raw_customers.customer_id", "customer_id"),
+        ("customer_id", "customer_id"),
+        (' "customer_id"'.strip(), '"customer_id"'),
+        ("raw_customers.customer_id", "raw_customers.customer_id"),
         ("CUSTOMER_ID", "CUSTOMER_ID"),
-        ("raw_customers.cust_id", "cust_id"),
+        ("cust_id", "cust_id"),
+        ("raw_customers.cust_id", "raw_customers.cust_id"),
+        ("customer`id", "customer`id"),
     ],
 )
 def test_raw_gate_accepts_another_spelling_of_the_column(

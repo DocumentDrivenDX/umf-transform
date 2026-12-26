@@ -283,7 +283,7 @@ def test_migration_keeps_a_lone_source_column(tmp_path: Path) -> None:
 
     compile_documents([doc], tmp_path, project_name="p")
     sql = (tmp_path / "sql/ingested_customers.sql").read_text(encoding="utf-8")
-    assert "TRY_CAST(cust_id AS STRING) AS customer_id" in sql
+    assert "TRY_CAST(`cust_id` AS STRING) AS `customer_id`" in sql
 
 
 def test_generate_sample_rows_determinism_and_quality_pass() -> None:

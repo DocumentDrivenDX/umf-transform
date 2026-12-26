@@ -217,10 +217,14 @@ def _survivorship_expr_map(spec: TableTransformSpec) -> dict[str, str]:
 def _resolved_relation(ref: str, original: str, alias: str | None) -> str:
     if alias:
         return f"{ref} AS {q(alias)}"
-    if ref != qq(original):
-        # Keep qualifiers in 'on'/expressions usable after a physical-name rewrite.
-        return f"{ref} AS {q(original)}"
-    return ref
+    if ref == q(original, limit_bytes=False):
+        return ref
+    try:
+        if ref == qq(original):
+            return ref
+    except ValueError:
+        pass
+    return f"{ref} AS {q(original)}"
 
 
 def _curated_cast_sql(col: ColumnTransform, expr: str) -> str:
@@ -249,7 +253,11 @@ def render_curated_select_sql(
     surv_map = _survivorship_expr_map(spec)
     projections: list[str] = []
     for col in spec.columns:
-        expr = surv_map.get(col.name) or col.expression or (q(col.source_column) if col.source_column else None)
+        expr = (
+            surv_map.get(col.name)
+            or col.expression
+            or (q(col.source_column) if col.source_column else None)
+        )
         if not expr and col.uncompiled_derivation:
             msg = (
                 f"model {spec.table_name!r}, column {col.name!r}: candidates, joinVia and "
@@ -283,7 +291,9 @@ def render_curated_select_sql(
 def emit_ingested_sql(spec: TableTransformSpec, *, source_expr: str | None = None) -> str:
     """Emit a standalone committed SQL script for an ingested model."""
     relation = spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
-    from_rel = source_expr or qq(relation)
+    from_rel = source_expr or (
+        q(relation) if relation == f"raw_{spec.table_name}" else qq(relation)
+    )
     select_sql = render_ingested_select_sql(spec, from_relation=from_rel)
     return (
         f"-- Model: {_comment_text(spec.node_id)}\n"
@@ -321,7 +331,12 @@ def emit_sql_for_spec(
     del plan
     by_table = {s.table_name: s.node_id for s in specs_by_node.values()}
     if spec.role == NodeRole.INGESTED:
-        return emit_ingested_sql(spec)
+        return emit_ingested_sql(
+            spec,
+            source_expr=q(spec.source.relation)
+            if spec.source is not None and spec.source.relation in specs_by_node
+            else None,
+        )
     return emit_curated_sql(
         spec,
         relation_resolver=lambda dep: (

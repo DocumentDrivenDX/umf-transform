@@ -21,6 +21,7 @@ from umf_transform.adapter import (
     build_logical_plan,
     parse_transform_document,
 )
+from umf_transform.artifact_names import artifact_stem
 from umf_transform.compile import compile_documents
 from umf_transform.emitters.sql import sql_type_for
 
@@ -502,9 +503,16 @@ def test_output_names_stay_inside_the_output_directory(tmp_path: Path, setting: 
     ext = doc["modules"][0]["extensions"]["umf.transform"]
     target = ext if setting == "nodeId" else ext["output"]
     target[setting] = "../../orders"
-    with pytest.raises(ValueError, match=rf"commerce\.orders.*{setting}.*\.\./\.\./orders"):
-        compile_documents([doc], tmp_path / "a" / "b", project_name="commerce_pipe")
-    assert list(tmp_path.iterdir()) == []
+    root = tmp_path / "a" / "b"
+    manifest = compile_documents([doc], root, project_name="commerce_pipe")
+    assert all((root / name).resolve().is_relative_to(root.resolve()) for name in manifest["files"])
+    assert set(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()) == {
+        *manifest["files"],
+        "manifest.json",
+    }
+    assert all(p.is_relative_to(root) for p in tmp_path.rglob("*") if p.is_file())
+    node = next(n for n in manifest["nodes"] if n["role"] == "ingested")
+    assert node["node_id" if setting == "nodeId" else "table_name"] == target[setting]
 
 
 def test_output_paths_must_resolve_inside_the_output_directory(tmp_path: Path) -> None:
@@ -554,8 +562,6 @@ def test_valid_decimal_facets_render() -> None:
         ("tableName", "orders", "orders"),
         ("tableName", "orders", "Orders"),
         ("nodeId", "orders_model", "orders_model"),
-        ("tableName", "orders", "Orders.gx"),
-        ("tableName", "orders.gx", "orders"),
     ],
 )
 def test_shared_model_names_are_refused(
@@ -568,6 +574,21 @@ def test_shared_model_names_are_refused(
     with pytest.raises(ValueError, match="compared without case") as refused:
         compile_documents(docs, tmp_path / "out", project_name="commerce_pipe")
     assert all(name in str(refused.value) for name in ("commerce.orders", "commerce.customers"))
+
+
+@pytest.mark.parametrize(("first", "second"), [("orders", "Orders.gx"), ("orders.gx", "orders")])
+def test_quality_artifact_suffixes_do_not_collide(tmp_path: Path, first: str, second: str) -> None:
+    docs: list[Any] = [_orders_doc(), _customers_doc()]
+    for doc, name in zip(docs, (first, second), strict=True):
+        doc["modules"][0]["extensions"]["umf.transform"]["output"]["tableName"] = name
+    manifest = compile_documents(docs, tmp_path)
+    paths = [
+        f"quality/{artifact_stem(name)}{suffix}"
+        for name in (first, second)
+        for suffix in (".json", ".gx.json")
+    ]
+    assert len(set(paths)) == 4
+    assert all(path in manifest["files"] for path in paths)
 
 
 @pytest.mark.parametrize("node_id", ["customers", "Customers"])
@@ -633,12 +654,12 @@ def test_gold_without_a_base_table_selects_from_its_first_dependency(
     settings["source"] = {"kind": "table", "relation": relation}
     compile_documents([_orders_doc(), _customers_doc(), gold], tmp_path)
     for folder, expected in (
-        ("sql", f"ingested_{base}"),
+        ("sql", f"`ingested_{base}`"),
         ("dbt/models", f"{{{{ ref('ingested_{base}') }}}}"),
-        ("ldp/sql", f"LIVE.ingested_{base}"),
+        ("ldp/sql", f"LIVE.`ingested_{base}`"),
     ):
         text = (tmp_path / folder / "gold_customer_order_summary.sql").read_text(encoding="utf-8")
-        assert f"\nFROM {expected} AS c\n" in text
+        assert f"\nFROM {expected} AS `c`\n" in text
 
 
 @pytest.mark.parametrize(
@@ -666,7 +687,7 @@ def test_uncompiled_gold_derivation_without_an_expression_is_refused(
     }
     compile_documents(docs, tmp_path, project_name="commerce_pipe")
     gold_sql = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
-    assert "CAST(COUNT(o.order_id) AS BIGINT) AS order_count" in gold_sql
+    assert "CAST(COUNT(o.order_id) AS BIGINT) AS `order_count`" in gold_sql
 
 
 def _cust_module_doc() -> dict[str, Any]:
