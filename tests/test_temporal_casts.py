@@ -158,10 +158,10 @@ def test_duckdb_zoned_mismatch_is_null_without_error() -> None:
 
 def test_duckdb_zone_free_formats_keep_legacy_sql() -> None:
     assert adapt_sql_for_duckdb(cast_column_sql(_TIMESTAMP)) == (
-        "TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y-%m-%d %H:%M:%S')"
+        "TRY_STRPTIME(CAST(\"raw_value\" AS VARCHAR), '%Y-%m-%d %H:%M:%S')"
     )
     assert adapt_sql_for_duckdb(cast_column_sql(_DATE)) == (
-        "CAST(TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y-%m-%d') AS DATE)"
+        "CAST(TRY_STRPTIME(CAST(\"raw_value\" AS VARCHAR), '%Y-%m-%d') AS DATE)"
     )
 
 
@@ -188,7 +188,7 @@ def _cast_with_format(fmt: str) -> str:
 
 def test_duckdb_quoted_literal_is_plain_text() -> None:
     sql = adapt_sql_for_duckdb(cast_column_sql(_QUOTED_TIMESTAMP))
-    assert sql == "TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y-%m-%dT%H:%M:%S')"
+    assert sql == "TRY_STRPTIME(CAST(\"raw_value\" AS VARCHAR), '%Y-%m-%dT%H:%M:%S')"
     with duckdb.connect(config={"threads": 2}) as conn:
         rows = conn.execute(
             f"SELECT {sql} FROM (VALUES ('2026-02-20T01:30:00')) AS inputs(raw_value)"
@@ -198,7 +198,7 @@ def test_duckdb_quoted_literal_is_plain_text() -> None:
 
 def test_duckdb_quoted_zone_letter_is_not_a_zone() -> None:
     sql = adapt_sql_for_duckdb(cast_column_sql(_LITERAL_Z_TIMESTAMP))
-    assert sql == "TRY_STRPTIME(CAST(raw_value AS VARCHAR), '%Y-%m-%dT%H:%M:%SZ')"
+    assert sql == "TRY_STRPTIME(CAST(\"raw_value\" AS VARCHAR), '%Y-%m-%dT%H:%M:%SZ')"
     with duckdb.connect(config={"threads": 2, "TimeZone": "America/New_York"}) as conn:
         rows = conn.execute(
             f"SELECT {sql} FROM (VALUES "

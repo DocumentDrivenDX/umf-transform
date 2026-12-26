@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +15,7 @@ from umf_quality.canonical import (
 )
 from umf_transform.ir import LogicalPlan, NodeRole, PlanNode
 from umf_transform.provenance import reject_reserved_columns
+from umf_transform.sql_identifiers import check_identifier, quote_spark
 
 
 @dataclass(frozen=True)
@@ -32,18 +32,11 @@ class OrderByEntry:
 
     def sql(self) -> str:
         """Render as an explicit SQL ``ORDER BY`` term."""
-        return f"{self.column} {self.direction.upper()} NULLS {self.nulls.upper()}"
-
-
-_ORDER_COLUMN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+        return f"{quote_spark(self.column)} {self.direction.upper()} NULLS {self.nulls.upper()}"
 
 
 def _order_column(name: str, context: str) -> str:
-    if not _ORDER_COLUMN_RE.fullmatch(name):
-        raise ValueError(
-            f"{context}: column {name!r} must be a plain identifier (letters, digits, underscore)"
-        )
-    return name
+    return check_identifier(name, context=f"{context}: column")
 
 
 def _parse_order_entry(item: Any, context: str) -> OrderByEntry:

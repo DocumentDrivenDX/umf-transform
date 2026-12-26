@@ -369,15 +369,17 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
     # Check direct SQL artifacts
     cust_sql = (out1 / "sql/ingested_customers.sql").read_text(encoding="utf-8")
     expected_cast = (
-        "CAST(COALESCE(TRY_TO_TIMESTAMP(signup_date, 'yyyy-MM-dd'), "
-        "TRY_TO_TIMESTAMP(signup_date, 'MM/dd/yyyy')) AS DATE)"
+        "CAST(COALESCE(TRY_TO_TIMESTAMP(`signup_date`, 'yyyy-MM-dd'), "
+        "TRY_TO_TIMESTAMP(`signup_date`, 'MM/dd/yyyy')) AS DATE)"
     )
     assert expected_cast in cust_sql
-    assert "RANK() OVER (PARTITION BY customer_id ORDER BY _load_ts DESC NULLS LAST)" in cust_sql
+    assert (
+        "RANK() OVER (PARTITION BY `customer_id` ORDER BY `_load_ts` DESC NULLS LAST)" in cust_sql
+    )
 
     gold_sql = (out1 / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
-    assert "CAST(COALESCE(c.tier, 'standard') AS STRING) AS preferred_tier" in gold_sql
-    assert "LEFT JOIN ingested_orders AS o ON c.customer_id = o.customer_id" in gold_sql
+    assert "CAST(COALESCE(c.tier, 'standard') AS STRING) AS `preferred_tier`" in gold_sql
+    assert "LEFT JOIN `ingested_orders` AS `o` ON c.customer_id = o.customer_id" in gold_sql
     assert "GROUP BY c.customer_id, COALESCE(c.tier, 'standard')" in gold_sql
 
     # Check dbt artifacts
@@ -392,11 +394,14 @@ def test_compile_e2e_determinism_sql_dbt_and_quality(tmp_path: Path) -> None:
     ):
         block = schema_yml.split(f"  - name: {model}\n", 1)[1].split("\n  - name: ", 1)[0]
         column = block.split(f"      - name: {pk}\n", 1)[1].split("\n      - name: ", 1)[0]
-        assert column == "        data_tests:\n          - not_null\n          - unique"
+        assert (
+            column
+            == "        quote: true\n        data_tests:\n          - not_null\n          - unique"
+        )
 
     dbt_gold_sql = (out1 / "dbt/models/gold_customer_order_summary.sql").read_text(encoding="utf-8")
-    assert "{{ ref('ingested_customers') }} AS c" in dbt_gold_sql
-    assert "LEFT JOIN {{ ref('ingested_orders') }} AS o" in dbt_gold_sql
+    assert "{{ ref('ingested_customers') }} AS `c`" in dbt_gold_sql
+    assert "LEFT JOIN {{ ref('ingested_orders') }} AS `o`" in dbt_gold_sql
 
     dbt_cust_sql = (out1 / "dbt/models/ingested_customers.sql").read_text(encoding="utf-8")
     assert "{{ source('raw', 'raw_customers') }}" in dbt_cust_sql
@@ -442,8 +447,8 @@ def test_compile_e2e_emits_ldp_and_gx_suites(tmp_path: Path) -> None:
     assert "CREATE OR REFRESH" in ldp_orders
     assert "CONSTRAINT" in ldp_orders
     ldp_gold = (out_dir / "ldp/sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
-    assert "LIVE.ingested_customers" in ldp_gold
-    assert "LIVE.ingested_orders" in ldp_gold
+    assert "LIVE.`ingested_customers`" in ldp_gold
+    assert "LIVE.`ingested_orders`" in ldp_gold
 
     gx_orders = json.loads((out_dir / "quality/orders.gx.json").read_text(encoding="utf-8"))
     assert gx_orders["expectation_suite_name"] == "Order_quality_suite"
@@ -480,10 +485,13 @@ def test_primary_key_gets_not_null_even_when_field_is_nullable(tmp_path: Path) -
     compile_documents([doc], tmp_path, project_name="commerce_pipe")
     schema_yml = (tmp_path / "dbt/models/schema.yml").read_text(encoding="utf-8")
     block = schema_yml.split("      - name: customer_id\n", 1)[1].split("\n      - name: ", 1)[0]
-    assert block == "        data_tests:\n          - not_null\n          - unique"
+    assert (
+        block
+        == "        quote: true\n        data_tests:\n          - not_null\n          - unique"
+    )
     # Nullable alternate key: ``unique`` alone, with a well-formed data_tests header.
     tier = schema_yml.split("      - name: tier\n", 1)[1].split("\n      - name: ", 1)[0]
-    assert tier.startswith("        data_tests:\n          - accepted_values:")
+    assert tier.startswith("        quote: true\n        data_tests:\n          - accepted_values:")
     assert tier.endswith("          - unique")
     assert "not_null" not in tier
 
@@ -693,12 +701,12 @@ def test_dependency_by_module_id(tmp_path: Path) -> None:
     summary_sql = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
     assert "-- Dependencies: customers, orders\n" in summary_sql
     for path, relation in (
-        ("sql", "ingested_customers"),
+        ("sql", "`ingested_customers`"),
         ("dbt/models", "{{ ref('ingested_customers') }}"),
-        ("ldp/sql", "LIVE.ingested_customers"),
+        ("ldp/sql", "LIVE.`ingested_customers`"),
     ):
         text = (tmp_path / path / "gold_customer_copy.sql").read_text(encoding="utf-8")
-        assert f"FROM {relation} AS customers" in text
+        assert f"FROM {relation} AS `customers`" in text
 
 
 def test_ambiguous_module_id_dependency_is_refused(tmp_path: Path) -> None:

@@ -28,6 +28,7 @@ from umf_quality.models import (
 )
 from umf_transform.incremental import LoadPlan, load_batch
 from umf_transform.provenance import with_provenance
+from umf_transform.sql_identifiers import quote_spark
 from umf_transform.sql_runtime import DuckDbEngine, SqlEngine
 
 
@@ -242,7 +243,7 @@ def _execute_ingested_node(
 
     sql_text = (root / f"sql/{node_id}.sql").read_text(encoding="utf-8")
     alias_sql = (
-        f"CREATE OR REPLACE VIEW {table_name} AS SELECT * FROM {node_id};"
+        f"CREATE OR REPLACE VIEW {quote_spark(table_name)} AS SELECT * FROM {quote_spark(node_id)};"
         if table_name not in nodes_by_id
         else None
     )
