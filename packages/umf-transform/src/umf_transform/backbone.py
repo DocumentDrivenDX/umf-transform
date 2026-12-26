@@ -29,6 +29,7 @@ from umf_quality.models import (
 from umf_transform.artifact_names import artifact_stem
 from umf_transform.incremental import LoadPlan, load_batch
 from umf_transform.provenance import with_provenance
+from umf_transform.raw_rows import fold_ascii_case
 from umf_transform.sql_identifiers import quote_spark
 from umf_transform.sql_runtime import DuckDbEngine, SqlEngine
 
@@ -179,11 +180,86 @@ def _evaluate_gate(
     return result
 
 
-def _find_raw_rows(
+def _raw_input_names(
+    node: Mapping[str, Any], nodes_by_id: Mapping[str, Mapping[str, Any]]
+) -> tuple[str | None, tuple[str, str]]:
+    """Source relation of an ingested node, and the raw input names it accepts in order."""
+    table_name = str(node.get("table_name"))
+    for dep in node.get("depends_on", []):
+        if str(nodes_by_id.get(dep, {}).get("role", "")).lower() == "source":
+            return str(dep), (str(dep), table_name)
+    return None, (table_name, f"raw_{table_name}")
+
+
+def _node_raw_input_name(
     node: Mapping[str, Any],
-    table_name: str,
     nodes_by_id: Mapping[str, Mapping[str, Any]],
     raw_inputs: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> str | None:
+    load = node.get("load")
+    relation = load.get("source_relation") if isinstance(load, Mapping) else None
+    if (
+        isinstance(relation, str)
+        and relation in nodes_by_id
+        and str(nodes_by_id[relation].get("role", "")).lower() != "source"
+    ):
+        return None
+    return next((n for n in _raw_input_names(node, nodes_by_id)[1] if n in raw_inputs), None)
+
+
+def _merge_raw_column_types(
+    name: str, known: dict[str, str], declared: Sequence[Sequence[str]]
+) -> None:
+    for column, sql_type in declared:
+        first = known.setdefault(fold_ascii_case(column), sql_type)
+        if first != sql_type:
+            msg = (
+                f"raw input {name!r}: column {column!r} is declared as both {first} and "
+                f"{sql_type}; declare it once and compute the other column with an expression"
+            )
+            raise ValueError(msg)
+
+
+def _raw_input_types(
+    nodes_by_id: Mapping[str, Mapping[str, Any]],
+    raw_inputs: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> dict[str, dict[str, str] | None]:
+    """Declared column types per raw input that a model reads; ``None`` for a text source."""
+    types: dict[str, dict[str, str] | None] = {}
+    owners: dict[str, str] = {}
+    for node_id, node in nodes_by_id.items():
+        if str(node.get("role", "")).lower() != "ingested":
+            continue
+        if "raw_types" not in node:
+            msg = f"manifest node {node_id!r} has no raw_types; recompile the documents"
+            raise ValueError(msg)
+        name = _node_raw_input_name(node, nodes_by_id, raw_inputs)
+        if name is None:
+            continue
+        declared = node["raw_types"]
+        doc_name = str(node.get("document_id") or node_id)
+        if name not in types:
+            types[name] = None if declared is None else {}
+            owners[name] = doc_name
+        known = types[name]
+        if (known is None) != (declared is None):
+            first_kind = "a text source" if known is None else "a typed source"
+            second_kind = "a text source" if declared is None else "a typed source"
+            msg = (
+                f"raw input {name!r} is {first_kind} in document {owners[name]!r} "
+                f"and {second_kind} in document {doc_name!r}"
+            )
+            raise ValueError(msg)
+        if known is not None:
+            _merge_raw_column_types(name, known, declared or ())
+    return types
+
+
+def _find_raw_rows(
+    node: Mapping[str, Any],
+    nodes_by_id: Mapping[str, Mapping[str, Any]],
+    raw_inputs: Mapping[str, Sequence[Mapping[str, Any]]],
+    raw_types: Mapping[str, Mapping[str, str] | None],
     engine: SqlEngine,
 ) -> tuple[str, Sequence[Mapping[str, Any]]]:
     load = node.get("load")
@@ -195,28 +271,17 @@ def _find_raw_rows(
         if str(nodes_by_id[relation]["role"]).lower() != "source":
             return relation, engine.fetch_rows(relation)
 
-    source_ids = [
-        str(dep)
-        for dep in node.get("depends_on", [])
-        if str(nodes_by_id.get(dep, {}).get("role", "")).lower() == "source"
-    ]
-    for source_id in source_ids:
-        if source_id in raw_inputs:
-            return source_id, raw_inputs[source_id]
-        if table_name in raw_inputs:
-            rows = raw_inputs[table_name]
-            engine.register_rows(source_id, with_provenance(rows))
-            return source_id, rows
-        msg = f"missing raw input for source {source_id!r} (table {table_name!r})"
+    source_id, names = _raw_input_names(node, nodes_by_id)
+    name = next((n for n in names if n in raw_inputs), None)
+    if name is None:
+        msg = (
+            f"missing raw input for ingested table {node['table_name']!r}; "
+            f"expected {names[0]!r} or {names[1]!r}"
+        )
         raise ValueError(msg)
-
-    if table_name in raw_inputs:
-        return table_name, raw_inputs[table_name]
-    raw_alias = f"raw_{table_name}"
-    if raw_alias in raw_inputs:
-        return raw_alias, raw_inputs[raw_alias]
-    msg = f"missing raw input for ingested table {table_name!r}"
-    raise ValueError(msg)
+    if source_id is not None and name != source_id:
+        engine.register_rows(source_id, with_provenance(raw_inputs[name]), raw_types[name])
+    return source_id or name, raw_inputs[name]
 
 
 def _execute_ingested_node(
@@ -227,12 +292,13 @@ def _execute_ingested_node(
     *,
     nodes_by_id: Mapping[str, Mapping[str, Any]],
     raw_inputs: Mapping[str, Sequence[Mapping[str, Any]]],
+    raw_types: Mapping[str, Mapping[str, str] | None],
     engine: SqlEngine,
     executor: QualityExecutor,
     fail_on_quality_error: bool,
 ) -> tuple[StageExecutionReport, list[dict[str, Any]]]:
     node_id = str(node["node_id"])
-    raw_table, raw_rows = _find_raw_rows(node, table_name, nodes_by_id, raw_inputs, engine)
+    raw_table, raw_rows = _find_raw_rows(node, nodes_by_id, raw_inputs, raw_types, engine)
     raw_quality = _evaluate_gate(
         executor,
         suite,
@@ -356,8 +422,9 @@ def run_committed_artifacts(
     active_engine = engine if engine is not None else DuckDbEngine()
     executor: QualityExecutor = TabularQualityExecutor()
 
+    raw_types = _raw_input_types(nodes_by_id, raw_inputs)
     for rel_name, rows in raw_inputs.items():
-        active_engine.register_rows(rel_name, with_provenance(rows))
+        active_engine.register_rows(rel_name, with_provenance(rows), raw_types.get(rel_name))
 
     reports: list[StageExecutionReport] = []
     table_rows: dict[str, list[dict[str, Any]]] = {}
@@ -387,6 +454,7 @@ def run_committed_artifacts(
                 suite,
                 nodes_by_id=nodes_by_id,
                 raw_inputs=raw_inputs,
+                raw_types=raw_types,
                 engine=active_engine,
                 executor=executor,
                 fail_on_quality_error=fail_on_quality_error,

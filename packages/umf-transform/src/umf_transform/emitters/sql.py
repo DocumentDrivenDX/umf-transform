@@ -11,6 +11,7 @@ from umf_transform.adapter import (
 )
 from umf_transform.ir import LogicalPlan, NodeRole
 from umf_transform.provenance import PROVENANCE_COLUMNS
+from umf_transform.raw_rows import fold_ascii_case
 from umf_transform.sql_identifiers import quote_spark as q
 from umf_transform.sql_identifiers import quote_spark_qualified as qq
 
@@ -96,6 +97,25 @@ def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> 
     if source_kind in _TYPED_SOURCE_KINDS:
         return f"CAST({src} AS {target_type})"
     return f"TRY_CAST({src} AS {target_type})"
+
+
+def raw_column_types(spec: TableTransformSpec) -> list[list[str]] | None:
+    """Raw column name and SQL type per plain model column; ``None`` if the source is text."""
+    if spec.source is None or spec.source.kind not in _TYPED_SOURCE_KINDS:
+        return None
+    provenance = {name for name, _ in PROVENANCE_COLUMNS}
+    found: list[list[str]] = []
+    for col in spec.columns:
+        name = col.source_column or col.name
+        if (
+            col.expression
+            or not col.type_declared
+            or not name
+            or fold_ascii_case(name) in provenance
+        ):
+            continue
+        found.append([name, "STRING" if _temporal_formats(col) else sql_type_for(col)])
+    return found
 
 
 def _refuse_not_compiled(spec: TableTransformSpec) -> None:
@@ -350,6 +370,7 @@ __all__ = [
     "emit_curated_sql",
     "emit_ingested_sql",
     "emit_sql_for_spec",
+    "raw_column_types",
     "render_curated_select_sql",
     "render_ingested_select_sql",
     "sql_type_for",

@@ -29,6 +29,16 @@ The table lists entry points, not every exported helper; see `umf_transform.__al
 | `provenance.read_delimited_file` | Delimited file with a header row; optional `load_dt` and `delimiter` | Rows of text values, each stamped with the `meta_*` columns | None |
 | `parse_ingestion_source` / `emit_source_read_plan` | Source spec dict or typed source spec | Validated source spec + deterministic read plan; literal secrets rejected | None |
 
+### Input rows and their types
+
+`run_committed_artifacts` takes the type of a raw column from the document, never from the values of a batch.
+
+- **Text source** (every `source.kind` except `parquet`, `delta` and `table`; `delimited` is the default): every raw column is text, whether the rows come from a file or hold Python values. Each value is written as its own text: a Decimal or int with exactly its digits, a bool as `true` or `false`, a float as Python prints it, a date or timestamp as `2026-01-01` or `2026-01-01 10:00:00`. The committed SQL casts that text, and an expression that needs a number casts it itself. A string key therefore keeps Decimal `5` and `5.0` apart; to make them one key, declare the key as decimal with precision and scale.
+- **Typed source** (`parquet`, `delta`, `table`): a raw column has the declared type of the model column that reads it. A column with `castFormat` or `fallbackFormats` declares its raw value as text in that pattern on every kind of source, so its raw column is text and the SQL parses it. Digits beyond a decimal column's declared scale are rounded as the engine's cast rounds them, while a value that type cannot hold (more integer digits than the type has, text that is not a number, NaN or infinity in a decimal column, a finite value too large for a double, a fraction in an integer column, or a time of day in a date column) fails the run with an error that names the column. Text is accepted where it spells a value of the declared type: ISO 8601 for a date or timestamp, and `true`, `t`, `yes`, `y`, `1` or their opposites for a boolean. Two model columns that read one raw column must declare the same type; otherwise declare the column once and compute the other with an expression. A raw input cannot be a text source in one document and a typed source in another: the run refuses it before loading anything and names the input and both documents.
+- A raw column of a typed source that no model column declares, such as one that only an expression reads, takes the type of its values. A Decimal there is refused: declare the column as decimal with precision and scale.
+
+Timestamps with a time zone are converted to UTC. The provenance columns below always have the types listed there.
+
 ### Append and merge loads
 
 The mode `merge` may also be spelled `incremental`. The first load creates the table; later loads never delete a key or an appended row. To keep the target between runs, pass `engine=DuckDbEngine(path)`.

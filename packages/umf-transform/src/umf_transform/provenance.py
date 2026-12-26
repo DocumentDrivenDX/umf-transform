@@ -39,7 +39,8 @@ def with_provenance(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [{**{name: None for name, _ in PROVENANCE_COLUMNS}, **row} for row in rows]
 
 
-def _naive_utc(stamp: datetime.datetime) -> datetime.datetime:
+def naive_utc(stamp: datetime.datetime) -> datetime.datetime:
+    """Return *stamp* without a time zone, converted to UTC if it has one."""
     if stamp.tzinfo is not None:
         return stamp.astimezone(datetime.UTC).replace(tzinfo=None)
     return stamp
@@ -61,11 +62,11 @@ def read_delimited_file(
     file_path = Path(path)
     data = file_path.read_bytes()
     stamp = (
-        _naive_utc(load_dt)
+        naive_utc(load_dt)
         if load_dt is not None
-        else _naive_utc(datetime.datetime.now(datetime.UTC))
+        else naive_utc(datetime.datetime.now(datetime.UTC))
     )
-    snapshot = _naive_utc(datetime.datetime.fromtimestamp(file_path.stat().st_mtime, datetime.UTC))
+    snapshot = naive_utc(datetime.datetime.fromtimestamp(file_path.stat().st_mtime, datetime.UTC))
     checksum = hashlib.sha256(data).hexdigest()
     reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig"), newline=""), delimiter=delimiter)
     return [
