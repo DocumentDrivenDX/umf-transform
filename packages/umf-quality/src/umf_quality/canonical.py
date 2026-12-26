@@ -61,11 +61,23 @@ def _quality_ext(node: Mapping[str, Any] | None) -> Mapping[str, Any]:
 
 
 def is_field_nullable(field_elem: Mapping[str, Any], *, context: str | None = None) -> bool:
-    """Resolve field nullability, checking generic ``contextualNullability`` first."""
+    """Resolve field nullability, checking generic ``contextualNullability`` first.
+
+    Raises ``ValueError`` naming the field and context when a ``contextualNullability``
+    value is not a boolean.
+    """
     qext = _quality_ext(field_elem)
     ctx_map = qext.get("contextualNullability")
-    if context is not None and isinstance(ctx_map, Mapping) and context in ctx_map:
-        return bool(ctx_map[context])
+    if isinstance(ctx_map, Mapping):
+        for ctx_name, flag in ctx_map.items():
+            if not isinstance(flag, bool):
+                msg = (
+                    f"Field {field_elem.get('name')!r}: contextualNullability value for "
+                    f"context {ctx_name!r} must be a boolean, got {flag!r}"
+                )
+                raise ValueError(msg)
+        if context is not None and context in ctx_map:
+            return ctx_map[context]
     return field_elem.get("nullability") != "required"
 
 

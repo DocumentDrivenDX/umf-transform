@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Nullability values must be booleans
+
+- A `contextualNullability` value that is not a boolean is refused with an error naming the field and context. Before, any value was read by truthiness, so the string `"false"` marked the field nullable.
+
 ### Append and merge loads
 
 - `run_committed_artifacts` loads `append` and `merge` models into an existing target, on DuckDB only and in one transaction. Nothing is deleted. A new model column is added; a removed or retyped one is refused.
