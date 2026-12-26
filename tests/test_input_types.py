@@ -376,6 +376,22 @@ def test_non_ascii_columns_that_unicode_casefold_alike_stay_distinct(tmp_path: P
         _load(tmp_path, [{"sku": "a", "straße": "route-ß", "strasse": 1.5}])
 
 
+def test_non_ascii_source_column_that_casefolds_to_provenance_keeps_raw_type(
+    tmp_path: Path,
+) -> None:
+    doc = _doc("parquet", source_offset=_from("meta_ſource_offset", "integer"))
+    compile_documents([doc], tmp_path)
+    manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    ingested = next(
+        node for node in manifest["nodes"] if str(node.get("role", "")).lower() == "ingested"
+    )
+    assert ["meta_ſource_offset", "BIGINT"] in ingested["raw_types"]
+    row = _load(tmp_path, [{"sku": "a", "meta_ſource_offset": 42}])[0]
+    assert row["source_offset"] == 42
+    with pytest.raises(ValueError, match="column 'meta_ſource_offset' is BIGINT and cannot hold"):
+        _load(tmp_path, [{"sku": "a", "meta_ſource_offset": 1.5}])
+
+
 def test_manifest_without_raw_types_is_refused(tmp_path: Path) -> None:
     compile_documents([_doc()], tmp_path)
     path = tmp_path / "manifest.json"

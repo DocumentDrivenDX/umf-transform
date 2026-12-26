@@ -11,6 +11,7 @@ from umf_transform.adapter import (
 )
 from umf_transform.ir import LogicalPlan, NodeRole
 from umf_transform.provenance import PROVENANCE_COLUMNS
+from umf_transform.raw_rows import fold_ascii_case
 from umf_transform.sql_identifiers import quote_spark as q
 from umf_transform.sql_identifiers import quote_spark_qualified as qq
 
@@ -106,7 +107,12 @@ def raw_column_types(spec: TableTransformSpec) -> list[list[str]] | None:
     found: list[list[str]] = []
     for col in spec.columns:
         name = col.source_column or col.name
-        if col.expression or not col.type_declared or not name or name.casefold() in provenance:
+        if (
+            col.expression
+            or not col.type_declared
+            or not name
+            or fold_ascii_case(name) in provenance
+        ):
             continue
         found.append([name, "STRING" if _temporal_formats(col) else sql_type_for(col)])
     return found
