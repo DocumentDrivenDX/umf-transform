@@ -357,6 +357,25 @@ def test_raw_column_declared_with_two_types_is_refused(tmp_path: Path) -> None:
         _load(tmp_path, [{"sku": "a", "sold": datetime.datetime(2026, 1, 1, 10)}])
 
 
+def test_non_ascii_columns_that_unicode_casefold_alike_stay_distinct(tmp_path: Path) -> None:
+    doc = _doc(
+        "parquet",
+        street_label=_from("straße", "string"),
+        street_code=_from("strasse", "integer"),
+    )
+    compile_documents([doc], tmp_path)
+    engine = DuckDbEngine()
+    row = _load(tmp_path, [{"sku": "a", "straße": "route-ß", "strasse": 42}], engine)[0]
+    assert row["street_label"] == "route-ß"
+    assert row["street_code"] == 42
+    raw_columns = engine.table_columns("raw_prices")
+    assert raw_columns is not None
+    assert raw_columns["straße"] == "VARCHAR"
+    assert raw_columns["strasse"] == "BIGINT"
+    with pytest.raises(ValueError, match="column 'strasse' is BIGINT and cannot hold"):
+        _load(tmp_path, [{"sku": "a", "straße": "route-ß", "strasse": 1.5}])
+
+
 def test_manifest_without_raw_types_is_refused(tmp_path: Path) -> None:
     compile_documents([_doc()], tmp_path)
     path = tmp_path / "manifest.json"

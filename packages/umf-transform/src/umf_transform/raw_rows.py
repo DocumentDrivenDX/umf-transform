@@ -145,6 +145,17 @@ def _inferred_type(label: str, values: Sequence[Any]) -> str:
     return "STRING"
 
 
+_ASCII_LOWER = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+)
+
+
+def fold_ascii_case(name: str) -> str:
+    """Fold ASCII ``A``-``Z`` to ``a``-``z`` while preserving non-ASCII characters."""
+    return name.translate(_ASCII_LOWER)
+
+
 def typed_rows(
     table_name: str,
     rows: Sequence[Mapping[str, Any]],
@@ -152,7 +163,7 @@ def typed_rows(
 ) -> tuple[dict[str, str], list[tuple[Any, ...]]]:
     """Return the SQL type of each column and the cells of *rows* converted to them.
 
-    *declared* maps raw column names to SQL types, ignoring case; ``None`` makes every
+    *declared* maps raw column names to SQL types, ignoring ASCII case; ``None`` makes every
     column text. Provenance columns always have their own type. A column that *declared*
     does not name takes the type of its values, which may not be Decimals.
     """
@@ -160,15 +171,16 @@ def typed_rows(
         msg = f"cannot register empty row sequence for table {table_name!r}"
         raise ValueError(msg)
 
-    known = {name.casefold(): sql_type for name, sql_type in (declared or {}).items()}
+    known = {fold_ascii_case(name): sql_type for name, sql_type in (declared or {}).items()}
     known.update(PROVENANCE_COLUMNS)
     types: dict[str, str] = {}
     cells: list[list[Any]] = []
     for column in dict.fromkeys(str(key) for row in rows for key in row):
         label = f"raw table {table_name!r}: column {column!r}"
         values = [row.get(column) for row in rows]
-        types[column] = known.get(column.casefold(), "STRING")
-        if declared is not None and column.casefold() not in known:
+        folded = fold_ascii_case(column)
+        types[column] = known.get(folded, "STRING")
+        if declared is not None and folded not in known:
             types[column] = _inferred_type(label, values)
             if types[column] == "STRING":
                 values = [None if value is None else str(value) for value in values]
@@ -176,4 +188,4 @@ def typed_rows(
     return types, list(zip(*cells, strict=True))
 
 
-__all__ = ["typed_rows"]
+__all__ = ["fold_ascii_case", "typed_rows"]

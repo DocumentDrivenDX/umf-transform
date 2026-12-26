@@ -29,6 +29,7 @@ from umf_quality.models import (
 from umf_transform.artifact_names import artifact_stem
 from umf_transform.incremental import LoadPlan, load_batch
 from umf_transform.provenance import with_provenance
+from umf_transform.raw_rows import fold_ascii_case
 from umf_transform.sql_identifiers import quote_spark
 from umf_transform.sql_runtime import DuckDbEngine, SqlEngine
 
@@ -210,7 +211,7 @@ def _merge_raw_column_types(
     name: str, known: dict[str, str], declared: Sequence[Sequence[str]]
 ) -> None:
     for column, sql_type in declared:
-        first = known.setdefault(column.casefold(), sql_type)
+        first = known.setdefault(fold_ascii_case(column), sql_type)
         if first != sql_type:
             msg = (
                 f"raw input {name!r}: column {column!r} is declared as both {first} and "
