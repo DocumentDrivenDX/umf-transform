@@ -21,7 +21,7 @@ from umf_transform.backbone import (
     verify_manifest_digests,
 )
 from umf_transform.compile import compile_documents
-from umf_transform.sql_runtime import adapt_sql_for_duckdb, split_sql_statements
+from umf_transform.sql_runtime import DuckDbEngine, adapt_sql_for_duckdb, split_sql_statements
 
 
 def _customers_doc() -> dict[str, object]:
@@ -386,7 +386,7 @@ def test_adapt_sql_for_duckdb_normalizes_casts_and_temporal_formats() -> None:
     )
     adapted = adapt_sql_for_duckdb(src)
     assert "-- comment TRY_TO_DATE(x, 'yyyy-MM-dd') STRING" in adapted
-    assert "TRY_CAST(id AS VARCHAR)" in adapted
+    assert "TRY_CAST(id AS STRING)" in adapted
     assert "CAST(TRY_STRPTIME(CAST(dt AS VARCHAR), '%Y-%m-%d') AS DATE)" in adapted
     assert "CAST(TRY_STRPTIME(CAST(dt AS VARCHAR), '%m/%d/%Y') AS DATE)" in adapted
     assert "TRY_STRPTIME(CAST(ts AS VARCHAR), '%Y-%m-%d %H:%M:%S')" in adapted
@@ -534,22 +534,240 @@ def test_cli_compile_verify_and_validate_smoke(
     assert cli.main(["verify", str(out_dir)]) == 1
 
 
-def test_date_bounds_and_allowed_values_gate_typed_dates(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["snapshot", "merge"])
+@pytest.mark.parametrize(("relation", "has_view"), [("customers", False), ("raw_customers", True)])
+def test_custom_node_id_runs_beside_its_table_name(
+    tmp_path: Path, mode: str, relation: str, has_view: bool
+) -> None:
+    doc: Any = _customers_doc()
+    ext = doc["modules"][0]["extensions"]["umf.transform"]
+    ext["nodeId"] = "crm"
+    ext["source"] = {"relation": relation}
+    ext["ingestion"] = {"mode": mode}
+    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+    rows = [
+        {**row, "meta_source_checksum": "h1"} for row in _raw_commerce_inputs()["raw_customers"]
+    ]
+    engine = DuckDbEngine()
+    result = run_committed_artifacts(tmp_path, {relation: rows}, engine=engine)
+    assert result.success
+    assert len(result.table_rows["crm"]) == len(rows)
+    if has_view:
+        assert engine.fetch_rows("customers") == result.table_rows["crm"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ingested_model_reads_another_ingested_model(tmp_path: Path, reverse: bool) -> None:
+    vip: Any = _customers_doc()
+    vip["id"] = "commerce.vip"
+    ext = vip["modules"][0]["extensions"]["umf.transform"]
+    ext["output"] = {"tableName": "vip"}
+    ext["source"] = {"relation": "ingested_customers"}
+    docs = [_customers_doc(), vip]
+    compile_documents(docs[::-1] if reverse else docs, tmp_path, project_name="commerce_pipe")
+    rows = _raw_commerce_inputs()["raw_customers"]
+    result = run_committed_artifacts(tmp_path, {"raw_customers": rows, "raw_vip": rows})
+    assert result.success
+    assert len(result.table_rows["ingested_customers"]) == len(rows)
+    assert result.table_rows["ingested_vip"] == result.table_rows["ingested_customers"]
+
+
+def test_custom_node_id_keeps_its_quality_suite(tmp_path: Path) -> None:
+    pytest.importorskip("duckdb")
+    doc: Any = _customers_doc()
+    doc["modules"][0]["extensions"]["umf.transform"]["nodeId"] = "crm_contacts"
+    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+    rows = _raw_commerce_inputs()["raw_customers"]
+    rows[0]["signup_date"] = None
+    with pytest.raises(ValueError, match=r"not_be_null\(signup_date\)"):
+        run_committed_artifacts(tmp_path, {"raw_customers": rows})
+
+
+@pytest.mark.parametrize("missing", ["table_name", "suite"])
+def test_manifest_without_a_quality_suite_is_refused(tmp_path: Path, missing: str) -> None:
+    pytest.importorskip("duckdb")
+    compile_documents([_customers_doc()], tmp_path, project_name="commerce_pipe")
+    path = tmp_path / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if missing == "suite":
+        del manifest["files"]["quality/customers.json"]
+    else:
+        for node in manifest["nodes"]:
+            node.pop("table_name", None)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="recompile"):
+        run_committed_artifacts(tmp_path, _raw_commerce_inputs())
+
+
+def test_raw_gate_checks_the_source_column(tmp_path: Path) -> None:
+    pytest.importorskip("duckdb")
+    doc: Any = _customers_doc()
+    module = doc["modules"][0]
+    module["extensions"]["umf.transform"]["ingestion"] = {
+        "mode": "merge",
+        "orderBy": ["signup_date"],
+    }
+    by_id = {elem["id"]: elem for elem in module["elements"]}
+    by_id["customer_id"]["extensions"] = {"umf.transform": {"sourceColumn": "cust_id"}}
+    by_id["tier"]["extensions"] = {"umf.transform": {"expression": "LOWER(plan_name)"}}
+    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+
+    rows = [
+        {"cust_id": "C-1", "plan_name": "Standard", "signup_date": "2026-01-15"},
+        {"cust_id": "C-1", "plan_name": "Preferred", "signup_date": "2026-02-20"},
+        {"cust_id": "C-2", "plan_name": "Standard", "signup_date": "2026-03-01"},
+    ]
+    batch = [{**row, "meta_source_checksum": "h1"} for row in rows]
+    result = run_committed_artifacts(tmp_path, {"raw_customers": batch})
+    kept = {r["customer_id"]: r["tier"] for r in result.table_rows["ingested_customers"]}
+    assert kept == {"C-1": "preferred", "C-2": "standard"}
+
+    renamed = [{"customer_id": r.pop("cust_id"), **r} for r in rows]
+    with pytest.raises(ValueError, match=r"raw quality check failed.*exist\(cust_id\)"):
+        run_committed_artifacts(tmp_path, {"raw_customers": renamed})
+
+
+@pytest.mark.parametrize(
+    ("source", "header"),
+    [
+        ("CUSTOMER_ID", "customer_id"),
+        ("customer_id", "customer_id"),
+        (' "customer_id"'.strip(), '"customer_id"'),
+        ("raw_customers.customer_id", "raw_customers.customer_id"),
+        ("CUSTOMER_ID", "CUSTOMER_ID"),
+        ("cust_id", "cust_id"),
+        ("raw_customers.cust_id", "raw_customers.cust_id"),
+        ("customer`id", "customer`id"),
+    ],
+)
+def test_raw_gate_accepts_another_spelling_of_the_column(
+    tmp_path: Path, source: str, header: str
+) -> None:
+    doc: Any = _customers_doc()
+    customer_id = next(e for e in doc["modules"][0]["elements"] if e["id"] == "customer_id")
+    customer_id["extensions"] = {"umf.transform": {"sourceColumn": source}}
+    compile_documents([doc], tmp_path, project_name="commerce_pipe")
+    rows = [{header: r.pop("customer_id"), **r} for r in _raw_commerce_inputs()["raw_customers"]]
+    result = run_committed_artifacts(tmp_path, {"raw_customers": rows})
+    kept = [r["customer_id"] for r in result.table_rows["ingested_customers"]]
+    assert sorted(kept) == sorted(r[header] for r in rows)
+
+
+def test_gold_output_gets_baseline_checks_beside_curated_ones(tmp_path: Path) -> None:
+    pytest.importorskip("duckdb")
+    gold: Any = _customer_order_summary_doc()
+    module = gold["modules"][0]
+    ext = module["extensions"]["umf.transform"]
+    del ext["survivorship"], ext["groupBy"]
+    by_id = {elem["id"]: elem for elem in module["elements"]}
+    by_id["preferred_tier"]["extensions"] = {"umf.transform": {"sourceColumn": "tier"}}
+    by_id["order_count"]["extensions"] = {"umf.transform": {"expression": "1"}}
+    by_id["total_spend_cents"]["extensions"] = {
+        "umf.transform": {"expression": "COALESCE(o.total_cents, 0)"}
+    }
+    by_id["CustomerOrderSummary"]["extensions"] = {
+        "umf.quality": {"rowCountBetween": {"min": 1, "stage": "curated"}}
+    }
+    compile_documents([gold, _orders_doc(), _customers_doc()], tmp_path, project_name="p")
+
+    inputs = _raw_commerce_inputs()
+    with pytest.raises(ValueError, match=r"to_be_unique\(customer_id\)"):
+        run_committed_artifacts(tmp_path, inputs)
+    assert run_committed_artifacts(tmp_path, inputs, fail_on_quality_error=False).success is False
+
+    del inputs["raw_orders"][0]
+    result = run_committed_artifacts(tmp_path, inputs)
+    tiers = {r["preferred_tier"] for r in result.table_rows["gold_customer_order_summary"]}
+    assert result.success and tiers == {"preferred", "standard", "enterprise"}
+
+
+def _rename_tier(doc: Any, name: str, **settings: Any) -> Any:
+    tier = next(e for e in doc["modules"][0]["elements"] if e["id"] == "tier")
+    tier.pop("allowedValues")
+    tier.update({"name": name, **settings})
+    return doc
+
+
+def test_column_named_string_keeps_its_name(tmp_path: Path) -> None:
+    pytest.importorskip("duckdb")
+    compile_documents([_rename_tier(_customers_doc(), "string")], tmp_path, project_name="p")
+    rows = [{"customer_id": "C-1", "string": "blue", "signup_date": "2026-01-15"}]
+    result = run_committed_artifacts(tmp_path, {"raw_customers": rows})
+    assert [r["string"] for r in result.table_rows["ingested_customers"]] == ["blue"]
+
+
+def test_decimal_column_compares_with_decimal_allowed_values(tmp_path: Path) -> None:
+    pytest.importorskip("duckdb")
+    doc = _rename_tier(
+        _customers_doc(),
+        "measure",
+        scalarType="decimal",
+        facets={"precision": 10, "scale": 2},
+        allowedValues=[{"decimalToken": "1.10"}],
+    )
+    compile_documents([doc], tmp_path, project_name="p")
+    row = {"customer_id": "C-1", "signup_date": "2026-01-15"}
+    assert run_committed_artifacts(
+        tmp_path, {"raw_customers": [{**row, "measure": "1.10"}]}
+    ).success
+    with pytest.raises(ValueError, match=r"ingested quality check failed.*\(measure\)"):
+        run_committed_artifacts(tmp_path, {"raw_customers": [{**row, "measure": "1.20"}]})
+
+
+@pytest.mark.parametrize(
+    ("scalar_type", "cast_format", "settings", "good", "bad", "failed"),
+    [
+        (
+            "date",
+            "yyyy-MM-dd",
+            {"facets": {"range": {"min": {"date": "2026-01-15"}}}},
+            "2026-01-15",
+            "2026-01-14",
+            "to_be_between",
+        ),
+        (
+            "date",
+            "yyyy-MM-dd",
+            {"allowedValues": [{"date": "2026-01-15"}]},
+            "2026-01-15",
+            "2026-01-16",
+            "to_be_in_set",
+        ),
+        (
+            "timestamp",
+            "yyyy-MM-dd HH:mm:ss",
+            {"facets": {"range": {"min": {"timestamp": "2026-01-15T00:00:00Z"}}}},
+            "2026-01-15 00:00:00",
+            "2026-01-14 23:59:59",
+            "to_be_between",
+        ),
+    ],
+)
+def test_date_bounds_and_allowed_values_gate_typed_dates(
+    tmp_path: Path,
+    scalar_type: str,
+    cast_format: str,
+    settings: dict[str, Any],
+    good: str,
+    bad: str,
+    failed: str,
+) -> None:
     doc: Any = _customers_doc()
     signup = next(e for e in doc["modules"][0]["elements"] if e["id"] == "signup_date")
-    signup["extensions"] = {"umf.transform": {"castFormat": "yyyy-MM-dd"}}
-    signup["facets"] = {"range": {"min": {"date": "2026-01-01"}}}
-    signup["allowedValues"] = [{"date": "2026-01-15"}]
+    signup["scalarType"] = scalar_type
+    signup["extensions"] = {"umf.transform": {"castFormat": cast_format}}
+    signup.update(settings)
     compile_documents([doc], tmp_path)
 
     def run(signup_date: str) -> BackboneRunResult:
         row = {"customer_id": "C-1", "tier": "standard", "signup_date": signup_date}
         return run_committed_artifacts(tmp_path, {"raw_customers": [row]})
 
-    rows = run("2026-01-15").table_rows["ingested_customers"]
-    assert rows[0]["signup_date"] == datetime.date(2026, 1, 15)
-    with pytest.raises(ValueError, match="ingested quality check failed"):
-        run("2025-12-31")
+    loaded = run(good).table_rows["ingested_customers"][0]["signup_date"]
+    midnight = datetime.datetime(2026, 1, 15)
+    assert loaded == (midnight.date() if scalar_type == "date" else midnight)
+    with pytest.raises(ValueError, match=rf"ingested quality check failed.*{failed}"):
+        run(bad)
 
 
 def _parcels_doc(stage: str, table: str, fields: list[dict[str, object]]) -> dict[str, object]:

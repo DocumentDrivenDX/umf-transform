@@ -270,6 +270,22 @@ def test_convert_legacy_gold_derivations() -> None:
     assert spec.dependencies == ("shipments", "carriers")
 
 
+def test_migration_keeps_a_lone_source_column(tmp_path: Path) -> None:
+    from umf_transform.compile import compile_documents
+
+    doc = convert_legacy_tablespec({
+        "version": "1.0",
+        "table_name": "customers",
+        "columns": [{"name": "customer_id", "data_type": "VARCHAR", "source_column": "cust_id"}],
+    })
+    element = next(e for e in doc["modules"][0]["elements"] if e["id"] == "customer_id")
+    assert element["extensions"]["umf.transform"] == {"sourceColumn": "cust_id"}
+
+    compile_documents([doc], tmp_path, project_name="p")
+    sql = (tmp_path / "sql/ingested_customers.sql").read_text(encoding="utf-8")
+    assert "TRY_CAST(`cust_id` AS STRING) AS `customer_id`" in sql
+
+
 def test_generate_sample_rows_determinism_and_quality_pass() -> None:
     commerce_doc = {
         "umf": "0.10.0",

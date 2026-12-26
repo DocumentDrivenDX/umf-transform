@@ -16,8 +16,14 @@ from umf_quality import (
     Severity,
     TabularQualityExecutor,
 )
-from umf_transform.backbone import run_committed_artifacts
+from umf_transform.adapter import (
+    ColumnTransform,
+    build_logical_plan,
+    parse_transform_document,
+)
+from umf_transform.artifact_names import artifact_stem
 from umf_transform.compile import compile_documents
+from umf_transform.emitters.sql import sql_type_for
 
 
 def _customers_doc() -> dict[str, object]:
@@ -491,6 +497,199 @@ def test_primary_key_gets_not_null_even_when_field_is_nullable(tmp_path: Path) -
     assert "not_null" not in tier
 
 
+@pytest.mark.parametrize("setting", ["nodeId", "tableName"])
+def test_output_names_stay_inside_the_output_directory(tmp_path: Path, setting: str) -> None:
+    doc: Any = _orders_doc()
+    ext = doc["modules"][0]["extensions"]["umf.transform"]
+    target = ext if setting == "nodeId" else ext["output"]
+    target[setting] = "../../orders"
+    root = tmp_path / "a" / "b"
+    manifest = compile_documents([doc], root, project_name="commerce_pipe")
+    assert all((root / name).resolve().is_relative_to(root.resolve()) for name in manifest["files"])
+    assert set(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()) == {
+        *manifest["files"],
+        "manifest.json",
+    }
+    assert all(p.is_relative_to(root) for p in tmp_path.rglob("*") if p.is_file())
+    node = next(n for n in manifest["nodes"] if n["role"] == "ingested")
+    assert node["node_id" if setting == "nodeId" else "table_name"] == target[setting]
+
+
+def test_output_paths_must_resolve_inside_the_output_directory(tmp_path: Path) -> None:
+    out, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    out.mkdir()
+    elsewhere.mkdir()
+    (out / "sql").symlink_to(elsewhere)
+    with pytest.raises(ValueError, match="outside the output directory"):
+        compile_documents([_orders_doc()], out, project_name="commerce_pipe")
+    assert list(elsewhere.iterdir()) == []
+    assert [p.name for p in out.iterdir()] == ["sql"]
+
+
+@pytest.mark.parametrize(
+    ("precision", "scale"),
+    [("10", 2), (0, 0), (39, 2), (4, 5), (True, 0), (10, "2"), (10, -1), (1, None)],
+)
+def test_invalid_decimal_facets_are_refused(precision: Any, scale: Any) -> None:
+    col = ColumnTransform("total", "decimal", precision=precision, scale=scale)
+    with pytest.raises(ValueError, match="column 'total'"):
+        sql_type_for(col)
+
+
+@pytest.mark.parametrize("position", [1, 2])
+@pytest.mark.parametrize("facets", [{"precision": 99}, {"precision": "x"}, {"scale": 20}])
+def test_invalid_decimal_facets_are_refused_where_no_cast_is_rendered(
+    tmp_path: Path, position: int, facets: dict[str, Any]
+) -> None:
+    docs: list[Any] = [_customers_doc(), _orders_doc(), _customer_order_summary_doc()]
+    column = docs[position]["modules"][0]["elements"][2]
+    column.update({"scalarType": "decimal", "facets": facets})
+    column["extensions"] = {"umf.transform": {"expression": "1.5"}}
+    with pytest.raises(ValueError, match=f"column '{column['name']}'"):
+        compile_documents(docs, tmp_path, project_name="commerce_pipe")
+
+
+def test_valid_decimal_facets_render() -> None:
+    assert sql_type_for(ColumnTransform("total", "decimal", precision=10, scale=2)) == (
+        "DECIMAL(10, 2)"
+    )
+    assert sql_type_for(ColumnTransform("total", "decimal")) == "DECIMAL(18, 2)"
+
+
+@pytest.mark.parametrize(
+    ("setting", "first", "second"),
+    [
+        ("tableName", "orders", "orders"),
+        ("tableName", "orders", "Orders"),
+        ("nodeId", "orders_model", "orders_model"),
+    ],
+)
+def test_shared_model_names_are_refused(
+    tmp_path: Path, setting: str, first: str, second: str
+) -> None:
+    docs: list[Any] = [_orders_doc(), _customers_doc()]
+    for doc, name in zip(docs, (first, second), strict=True):
+        ext = doc["modules"][0]["extensions"]["umf.transform"]
+        (ext if setting == "nodeId" else ext["output"])[setting] = name
+    with pytest.raises(ValueError, match="compared without case") as refused:
+        compile_documents(docs, tmp_path / "out", project_name="commerce_pipe")
+    assert all(name in str(refused.value) for name in ("commerce.orders", "commerce.customers"))
+
+
+@pytest.mark.parametrize(("first", "second"), [("orders", "Orders.gx"), ("orders.gx", "orders")])
+def test_quality_artifact_suffixes_do_not_collide(tmp_path: Path, first: str, second: str) -> None:
+    docs: list[Any] = [_orders_doc(), _customers_doc()]
+    for doc, name in zip(docs, (first, second), strict=True):
+        doc["modules"][0]["extensions"]["umf.transform"]["output"]["tableName"] = name
+    manifest = compile_documents(docs, tmp_path)
+    paths = [
+        f"quality/{artifact_stem(name)}{suffix}"
+        for name in (first, second)
+        for suffix in (".json", ".gx.json")
+    ]
+    assert len(set(paths)) == 4
+    assert all(path in manifest["files"] for path in paths)
+
+
+@pytest.mark.parametrize("node_id", ["customers", "Customers"])
+def test_table_name_that_is_another_node_id_is_refused(tmp_path: Path, node_id: str) -> None:
+    docs: list[Any] = [_orders_doc(), _customers_doc()]
+    docs[0]["modules"][0]["extensions"]["umf.transform"]["nodeId"] = node_id
+    for ordered in (docs, docs[::-1]):
+        with pytest.raises(ValueError, match="compared without case") as refused:
+            compile_documents(ordered, tmp_path / "out", project_name="commerce_pipe")
+        assert all(name in str(refused.value) for name in ("commerce.orders", "commerce.customers"))
+
+
+def test_repeated_spec_is_refused() -> None:
+    spec = parse_transform_document(_orders_doc())
+    with pytest.raises(ValueError, match="tableName of document"):
+        build_logical_plan([spec, spec])
+
+
+@pytest.mark.parametrize(
+    ("relation", "extra"),
+    [
+        ("ingested_orders", []),
+        ("Ingested_Orders", ["Ingested_Orders"]),
+        ("Gold_Customer_Order_Summary", ["Gold_Customer_Order_Summary"]),
+    ],
+)
+def test_gold_source_relation_is_a_model_only_under_its_exact_node_id(
+    tmp_path: Path, relation: str, extra: list[str]
+) -> None:
+    gold: Any = _customer_order_summary_doc()
+    settings = gold["modules"][0]["extensions"]["umf.transform"]
+    settings["source"] = {"kind": "delimited", "relation": relation}
+    docs = [_customers_doc(), _orders_doc(), gold]
+    for ordered in (docs, docs[::-1]):
+        manifest = compile_documents(ordered, tmp_path, project_name="commerce_pipe")
+        nodes = {node["node_id"]: node for node in manifest["nodes"]}
+        assert nodes["ingested_orders"]["role"] == "ingested"
+        assert nodes["gold_customer_order_summary"]["depends_on"] == [
+            *extra,
+            "ingested_customers",
+            "ingested_orders",
+        ]
+
+
+@pytest.mark.parametrize(
+    ("relation", "dependencies", "joined", "base"),
+    [
+        ("customers", ["customers", "orders"], False, "customers"),
+        ("ingested_customers", ["ingested_customers", "ingested_orders"], False, "customers"),
+        ("customers", ["orders", "customers"], False, "orders"),
+        ("customers", ["customers"], True, "customers"),
+    ],
+)
+def test_gold_without_a_base_table_selects_from_its_first_dependency(
+    tmp_path: Path, relation: str, dependencies: list[str], joined: bool, base: str
+) -> None:
+    gold: Any = _customer_order_summary_doc()
+    settings = gold["modules"][0]["extensions"]["umf.transform"]
+    del settings["baseTable"]
+    if not joined:
+        del settings["joins"]
+    settings["dependencies"] = dependencies
+    settings["source"] = {"kind": "table", "relation": relation}
+    compile_documents([_orders_doc(), _customers_doc(), gold], tmp_path)
+    for folder, expected in (
+        ("sql", f"`ingested_{base}`"),
+        ("dbt/models", f"{{{{ ref('ingested_{base}') }}}}"),
+        ("ldp/sql", f"LIVE.`ingested_{base}`"),
+    ):
+        text = (tmp_path / folder / "gold_customer_order_summary.sql").read_text(encoding="utf-8")
+        assert f"\nFROM {expected} AS `c`\n" in text
+
+
+@pytest.mark.parametrize(
+    "derivation",
+    [
+        {"candidates": [{"sourceRef": {"module": "orders", "element": "order_id"}}]},
+        {"candidates": []},
+        {"joinVia": "customer_id"},
+        {"expression": {"op": "count"}},
+    ],
+)
+def test_uncompiled_gold_derivation_without_an_expression_is_refused(
+    tmp_path: Path, derivation: dict[str, Any]
+) -> None:
+    doc: Any = _customer_order_summary_doc()
+    column = next(e for e in doc["modules"][0]["elements"] if e["id"] == "order_count")
+    column["extensions"] = {"umf.transform": {"derivation": derivation}}
+    docs = [doc, _orders_doc(), _customers_doc()]
+    with pytest.raises(ValueError, match="'customer_order_summary', column 'order_count'"):
+        compile_documents(docs, tmp_path, project_name="commerce_pipe")
+
+    column["extensions"]["umf.transform"]["derivation"] = {
+        **derivation,
+        "expression": "COUNT(o.order_id)",
+    }
+    compile_documents(docs, tmp_path, project_name="commerce_pipe")
+    gold_sql = (tmp_path / "sql/gold_customer_order_summary.sql").read_text(encoding="utf-8")
+    assert "CAST(COUNT(o.order_id) AS BIGINT) AS `order_count`" in gold_sql
+
+
 def _cust_module_doc() -> dict[str, Any]:
     text = json.dumps(_customers_doc()).replace('"module": "customers"', '"module": "cust"')
     doc = json.loads(text)
@@ -529,44 +728,6 @@ def test_dependency_by_module_id(tmp_path: Path) -> None:
     ):
         text = (tmp_path / path / "gold_customer_copy.sql").read_text(encoding="utf-8")
         assert f"FROM {relation} AS `customers`" in text
-
-
-@pytest.mark.parametrize("other", [{"nodeId": "customers"}, {"output": {"tableName": "customers"}}])
-def test_module_dependency_and_quality_gates_with_a_shared_name(
-    tmp_path: Path, other: dict[str, Any]
-) -> None:
-    summary: Any = _customer_order_summary_doc()
-    module = summary["modules"][0]
-    ext = {"stage": "gold", "dependencies": [{"module": "cust"}], **other}
-    module["extensions"]["umf.transform"] = ext
-    customer_id = {"id": "customer_id", "kind": "field", "scalarType": "string"}
-    module["elements"] = [
-        customer_id
-        | {
-            "allowedValues": [{"string": "C-1"}],
-            "extensions": {"umf.transform": {"expression": "customers.customer_id"}},
-        }
-    ]
-    customers = _cust_module_doc()
-    customers["modules"][0]["extensions"]["umf.transform"]["ingestion"] = {"mode": "overwrite"}
-    manifest = compile_documents([customers, summary], tmp_path)
-
-    [gold] = [node for node in manifest["nodes"] if node["role"] == "gold"]
-    assert gold["depends_on"] == ["ingested_customers"]
-    for path in ("sql", "dbt/models", "ldp/sql"):
-        text = (tmp_path / path / f"{gold['node_id']}.sql").read_text(encoding="utf-8")
-        assert "ingested_customers" in text
-        assert " AS `customers`" in text
-
-    row = {"customer_id": "C-1", "tier": "standard", "signup_date": "2026-01-15"}
-    result = run_committed_artifacts(tmp_path, {"raw_customers": [row]})
-    assert result.table_rows[gold["node_id"]] == [{"customer_id": "C-1"}]
-    for bad, node_id in (
-        ({"tier": "unlisted"}, "ingested_customers"),
-        ({"customer_id": "C-2"}, gold["node_id"]),
-    ):
-        with pytest.raises(ValueError, match=f"quality check failed for {node_id}:.*in_set"):
-            run_committed_artifacts(tmp_path, {"raw_customers": [row | bad]})
 
 
 def test_ambiguous_module_id_dependency_is_refused(tmp_path: Path) -> None:

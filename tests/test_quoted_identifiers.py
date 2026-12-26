@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 import yaml
 
+from umf_transform.artifact_names import artifact_stem
 from umf_transform.backbone import run_committed_artifacts
 from umf_transform.compile import compile_documents
 from umf_transform.conformance import SparkSqlEngine
@@ -159,7 +160,7 @@ def test_spark_sql_quotes_every_identifier(compiled: Path) -> None:
     assert "FROM `raw orders`" in sql
     assert "PARTITION BY `order-id` ORDER BY `Order` ASC NULLS LAST" in sql
     assert "(`order-id` IS NULL) AS _key_bad" in sql
-    gold = _text(compiled, "sql/gold_order copy.sql")
+    gold = _text(compiled, f"sql/{artifact_stem('gold_order copy')}.sql")
     assert "CREATE OR REPLACE TABLE `gold_order copy` AS" in gold
     assert "CAST(`select` AS STRING) AS `select`" in gold
     assert "FROM `ingested_orders` AS `orders`" in gold
@@ -170,7 +171,9 @@ def test_ldp_and_dbt_quote_every_identifier(compiled: Path) -> None:
     assert "CREATE OR REFRESH STREAMING TABLE `ingested_orders`" in ldp
     assert "CONSTRAINT `not_null_order_id` EXPECT (`order-id` IS NOT NULL)" in ldp
     assert "FROM STREAM(LIVE.`raw orders`)" in ldp
-    assert "LIVE.`ingested_orders` AS `orders`" in _text(compiled, "ldp/sql/gold_order copy.sql")
+    assert "LIVE.`ingested_orders` AS `orders`" in _text(
+        compiled, f"ldp/sql/{artifact_stem('gold_order copy')}.sql"
+    )
 
     dbt = _text(compiled, "dbt/models/ingested_orders.sql")
     assert "{{ source('raw', 'raw orders') }}" in dbt
@@ -275,7 +278,8 @@ def test_hostile_node_id_and_key_stay_out_of_string_literals(tmp_path: Path) -> 
     )
     out = tmp_path / "c"
     compile_documents([doc], out, project_name="p")
-    sql = _text(out, "sql/ingested_it\\'s.sql")
+    node = "ingested_it\\'s"
+    sql = _text(out, f"sql/{artifact_stem(node)}.sql")
     assert "CREATE OR REPLACE TABLE `ingested_it\\'s` AS" in sql
     assert f"PARTITION BY {quote_spark(key)})" in sql
     messages = [line for line in sql.splitlines() if "raise_error(" in line]
@@ -289,6 +293,75 @@ def test_hostile_node_id_and_key_stay_out_of_string_literals(tmp_path: Path) -> 
     rows = [{key: "1", "label": "a"}, {key: "1", "label": "b"}]
     with pytest.raises(Exception, match="ingested_it<U\\+005C><U\\+0027>s: duplicate key"):
         run_committed_artifacts(out, {"raw_items": _hashed(rows)})
+
+
+def test_hostile_logical_names_resolve_through_artifacts(tmp_path: Path) -> None:
+    key = "back\\'quote"
+    names = ["it\\'s", "../items", "items\\copy", "_umf_2e2e2f6974656d73"]
+    nodes = ["ingested_" + names[0], *names[1:]]
+    docs = [
+        _module(
+            f"items_{index}",
+            [key, "label"],
+            {
+                "stage": "ingested",
+                "nodeId": nodes[index],
+                "output": {"tableName": name},
+                "source": {"kind": "delimited", "relation": f"raw_items_{index}"},
+                "ingestion": {"mode": "merge"},
+            },
+            key=key,
+        )
+        for index, name in enumerate(names)
+    ]
+    docs.append(
+        _module(
+            "copy",
+            [key, "label"],
+            {
+                "stage": "gold",
+                "output": {"tableName": "item_copy"},
+                "dependencies": [names[1]],
+            },
+        )
+    )
+    root = tmp_path / "artifacts"
+    manifest = compile_documents(docs, root)
+    paths = set(manifest["files"])
+    assert len({artifact_stem(name) for name in names}) == len(names)
+    assert all((root / path).resolve().is_relative_to(root.resolve()) for path in paths)
+    assert all(path.is_relative_to(root) for path in tmp_path.rglob("*") if path.is_file())
+    ldp = json.loads(_text(root, "ldp/pipeline.json"))
+    schema = yaml.safe_load(_text(root, "dbt/models/schema.yml"))
+    for name, node in zip(names, nodes, strict=True):
+        stem = artifact_stem(node)
+        quality_stem = artifact_stem(name)
+        assert {
+            f"sql/{stem}.sql",
+            f"ldp/sql/{stem}.sql",
+            f"dbt/models/{stem}.sql",
+            f"quality/{quality_stem}.json",
+            f"quality/{quality_stem}.gx.json",
+        } <= paths
+        assert f"CREATE OR REPLACE TABLE {quote_spark(node)} AS" in _text(root, f"sql/{stem}.sql")
+        assert {"file": {"path": f"sql/{stem}.sql"}} in ldp["libraries"]
+        assert any(model["name"] == stem for model in schema["models"])
+    assert f"ref('{artifact_stem(nodes[1])}')" in _text(root, "dbt/models/gold_item_copy.sql")
+    assert f"FROM {quote_spark(nodes[1])}" in _text(root, "sql/gold_item_copy.sql")
+    inputs = {
+        f"raw_items_{index}": _hashed([{key: str(index), "label": "item"}])
+        for index in range(len(names))
+    }
+    result = run_committed_artifacts(root, inputs)
+    assert result.success
+    for index, node in enumerate(nodes):
+        assert result.table_rows[node][0][key] == str(index)
+    assert result.table_rows["gold_item_copy"] == [{key: "1", "label": "item"}]
+    assert all(
+        report.raw_quality.passed and report.output_quality.passed
+        for report in result.stage_reports
+        if report.role == "ingested"
+    )
 
 
 def test_spark_string_literal_escapes_backslash_then_quote() -> None:

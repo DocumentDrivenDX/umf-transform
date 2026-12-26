@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from umf_quality.baseline import generate_baseline_suite
 from umf_quality.gx_suite import export_gx_suite
-from umf_quality.models import ExpectationSuite
-from umf_transform.adapter import TableTransformSpec, count_name_uses, parse_documents
+from umf_quality.models import Expectation, ExpectationSuite, QualityStage
+from umf_transform.adapter import TableTransformSpec, parse_documents
+from umf_transform.artifact_names import artifact_stem
 from umf_transform.emitters.dbt import emit_dbt_project
 from umf_transform.emitters.ldp import emit_ldp_project
 from umf_transform.emitters.sql import emit_sql_for_spec
+from umf_transform.ir import NodeRole
 
 
 def _write_deterministic(path: Path, content: str) -> tuple[str, int]:
@@ -24,27 +27,59 @@ def _write_deterministic(path: Path, content: str) -> tuple[str, int]:
     return hashlib.sha256(encoded).hexdigest(), len(encoded)
 
 
+def _check_contained(out_root: Path, relpaths: Iterable[str]) -> None:
+    resolved_root = out_root.resolve()
+    for relpath in relpaths:
+        if not (out_root / relpath).resolve().is_relative_to(resolved_root):
+            msg = f"output path {relpath!r} is outside the output directory"
+            raise ValueError(msg)
+
+
 def _spec_entry(spec: TableTransformSpec | None) -> dict[str, Any]:
-    return {} if spec is None else {"table_name": spec.table_name, **_load_entry(spec)}
-
-
-def _load_entry(spec: TableTransformSpec) -> dict[str, Any]:
-    if spec.source is None or spec.source.mode not in {"incremental", "append"}:
+    if spec is None:
         return {}
+    entry: dict[str, Any] = {"table_name": spec.table_name}
+    if spec.source is None or spec.source.mode not in {"incremental", "append"}:
+        return entry
     merge = spec.source.mode == "incremental"
     has_expression = any(col.expression for col in spec.columns)
-    return {
-        "load": {
-            "mode": "merge" if merge else "append",
-            "keys": list(spec.primary_key) if merge else [],
-            "order_by": ", ".join(e.sql() for e in spec.source.order_by),
-            "order_columns": [e.column for e in spec.source.order_by],
-            "model_columns": [col.name for col in spec.columns],
-            "source_columns": None
-            if has_expression
-            else [col.source_column or col.name for col in spec.columns],
-        }
+    entry["load"] = {
+        "mode": "merge" if merge else "append",
+        "source_relation": spec.source.relation,
+        "keys": list(spec.primary_key) if merge else [],
+        "order_by": ", ".join(e.sql() for e in spec.source.order_by),
+        "order_columns": [e.column for e in spec.source.order_by],
+        "model_columns": [col.name for col in spec.columns],
+        "source_columns": None
+        if has_expression
+        else [col.source_column or col.name for col in spec.columns],
     }
+    return entry
+
+
+def _check_source_columns(suite: ExpectationSuite, spec: TableTransformSpec) -> ExpectationSuite:
+    """Point baseline raw-stage column checks at the columns the model reads."""
+    by_name = {col.name: col for col in spec.columns}
+    expectations: list[Expectation] = []
+    for exp in suite.expectations:
+        col = by_name.get(exp.column or "")
+        if (
+            col is not None
+            and exp.source == "baseline"
+            and exp.stage == QualityStage.RAW
+            and exp.expectation_type == "expect_column_to_exist"
+        ):
+            if col.source_column:
+                if (
+                    col.source_column != col.name
+                    and col.source_column.casefold() == col.name.casefold()
+                ):
+                    continue
+                exp = replace(exp, kwargs={**exp.kwargs, "column": col.source_column})
+            elif col.expression:
+                continue
+        expectations.append(exp)
+    return replace(suite, expectations=expectations)
 
 
 def compile_documents(
@@ -54,12 +89,8 @@ def compile_documents(
     project_name: str = "umf_pipeline",
 ) -> dict[str, Any]:
     """Compile canonical UMF 0.10.0 documents into deterministic SQL, dbt, and quality files."""
-    out_root = Path(output_dir)
-    out_root.mkdir(parents=True, exist_ok=True)
-
     specs, plan = parse_documents(documents)
     specs_by_node = {spec.node_id: spec for spec in specs}
-    name_uses = count_name_uses(specs)
     ordered_ids = plan.topological_order()
 
     pending_files: dict[str, str] = {}
@@ -69,20 +100,22 @@ def compile_documents(
         spec = specs_by_node.get(nid)
         if spec is None:
             continue
-        pending_files[f"sql/{spec.node_id}.sql"] = emit_sql_for_spec(spec, plan, specs_by_node)
+        pending_files[f"sql/{artifact_stem(spec.node_id)}.sql"] = emit_sql_for_spec(
+            spec, plan, specs_by_node
+        )
         suite = generate_baseline_suite(
             spec.document,
             module_id=spec.module_id,
             context=spec.role.value,
         )
+        if spec.role == NodeRole.INGESTED:
+            suite = _check_source_columns(suite, spec)
         suites_by_node[spec.node_id] = suite
-        suite_name = spec.table_name if name_uses[spec.table_name] == 1 else spec.node_id
-        pending_files[f"quality/{suite_name}.json"] = (
-            json.dumps(suite.to_dict(), indent=2, sort_keys=True) + "\n"
-        )
-        pending_files[f"quality/{suite_name}.gx.json"] = (
-            json.dumps(export_gx_suite(suite), indent=2, sort_keys=True) + "\n"
-        )
+        for relpath, payload in (
+            (f"quality/{artifact_stem(spec.table_name)}.json", suite.to_dict()),
+            (f"quality/{artifact_stem(spec.table_name)}.gx.json", export_gx_suite(suite)),
+        ):
+            pending_files[relpath] = json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
     dbt_project = emit_dbt_project(specs, plan, project_name=project_name)
     for relpath, text in dbt_project.files.items():
@@ -96,6 +129,9 @@ def compile_documents(
     )
     for relpath, text in ldp_project.files.items():
         pending_files[f"ldp/{relpath}"] = text
+
+    out_root = Path(output_dir)
+    _check_contained(out_root, [*pending_files, "manifest.json"])
 
     file_records: dict[str, dict[str, Any]] = {}
     for relpath in sorted(pending_files):

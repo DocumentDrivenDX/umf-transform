@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
-from umf_transform.adapter import ColumnTransform, TableTransformSpec
+from umf_transform.adapter import (
+    ColumnTransform,
+    TableTransformSpec,
+    record_survivorship_not_compiled,
+)
 from umf_transform.ir import LogicalPlan, NodeRole
 from umf_transform.provenance import PROVENANCE_COLUMNS
 from umf_transform.sql_identifiers import quote_spark as q
@@ -47,8 +51,17 @@ def _message_text(text: str) -> str:
 def sql_type_for(col: ColumnTransform) -> str:
     """Map a :class:`ColumnTransform` scalar type and facets to target SQL type."""
     if col.scalar_type == "decimal":
-        precision = col.precision or 18
-        scale = col.scale if col.scale is not None else 2
+        precision = 18 if col.precision is None else col.precision
+        scale = 2 if col.scale is None else col.scale
+        if type(precision) is not int or type(scale) is not int:
+            msg = f"column {col.name!r}: decimal precision and scale must be integers"
+            raise ValueError(msg)
+        if not (1 <= precision <= 38 and 0 <= scale <= precision):
+            msg = (
+                f"column {col.name!r}: DECIMAL({precision}, {scale}) needs precision 1 to 38 "
+                "and scale 0 to precision"
+            )
+            raise ValueError(msg)
         return f"DECIMAL({precision}, {scale})"
     return _SQL_SCALAR_TYPE.get(col.scalar_type, "STRING")
 
@@ -73,16 +86,30 @@ def _temporal_formats(col: ColumnTransform) -> list[str]:
 
 def cast_column_sql(col: ColumnTransform, *, source_kind: str = "delimited") -> str:
     """Build deterministic SQL cast expression for one column."""
+    target_type = sql_type_for(col)
     if col.expression:
         return col.expression
     src = q(col.source_column or col.name)
     formats = _temporal_formats(col)
     if formats:
         return _temporal_cast_sql(src, col.scalar_type, formats)
-    target_type = sql_type_for(col)
     if source_kind in _TYPED_SOURCE_KINDS:
         return f"CAST({src} AS {target_type})"
     return f"TRY_CAST({src} AS {target_type})"
+
+
+def _refuse_not_compiled(spec: TableTransformSpec) -> None:
+    found = list(spec.not_compiled)
+    survivorship = spec.survivorship
+    if not found and survivorship is not None:
+        settings: dict[str, object] = {"strategy": survivorship.strategy}
+        if survivorship.partition_by:
+            settings["partitionBy"] = survivorship.partition_by
+        if survivorship.order_by:
+            settings["orderBy"] = survivorship.order_by
+        found = record_survivorship_not_compiled(settings, spec.role)
+    if found:
+        raise ValueError(f"table {spec.table_name!r}: {'; '.join(found)}")
 
 
 def render_ingested_select_sql(
@@ -94,6 +121,7 @@ def render_ingested_select_sql(
 
     *from_relation* is SQL text: a quoted identifier or a templated reference.
     """
+    _refuse_not_compiled(spec)
     source_kind = spec.source.kind if spec.source is not None else "delimited"
     projections = [
         f"    {cast_column_sql(col, source_kind=source_kind)} AS {q(col.name)}"
@@ -189,21 +217,26 @@ def _survivorship_expr_map(spec: TableTransformSpec) -> dict[str, str]:
 def _resolved_relation(ref: str, original: str, alias: str | None) -> str:
     if alias:
         return f"{ref} AS {q(alias)}"
-    if ref != qq(original):
-        # Keep qualifiers in 'on'/expressions usable after a physical-name rewrite.
-        return f"{ref} AS {q(original)}"
-    return ref
+    if ref == q(original, limit_bytes=False):
+        return ref
+    try:
+        if ref == qq(original):
+            return ref
+    except ValueError:
+        pass
+    return f"{ref} AS {q(original)}"
 
 
 def _curated_cast_sql(col: ColumnTransform, expr: str) -> str:
     """Cast *expr* to the declared type, or keep it where a cast would lose or change data."""
+    target_type = sql_type_for(col)
     unsized_decimal = col.scalar_type == "decimal" and None in (col.precision, col.scale)
     if not col.type_declared or col.scalar_type == "time" or unsized_decimal:
         return expr
     formats = _temporal_formats(col)
     if formats:
         return _temporal_cast_sql(expr, col.scalar_type, formats)
-    return f"CAST({expr} AS {sql_type_for(col)})"
+    return f"CAST({expr} AS {target_type})"
 
 
 def render_curated_select_sql(
@@ -216,11 +249,22 @@ def render_curated_select_sql(
     *relation_resolver* maps a dependency name to its SQL text: a quoted
     identifier or a templated reference.
     """
+    _refuse_not_compiled(spec)
     surv_map = _survivorship_expr_map(spec)
     projections: list[str] = []
     for col in spec.columns:
-        expr = surv_map.get(col.name) or col.expression or q(col.source_column or col.name)
-        projections.append(f"    {_curated_cast_sql(col, expr)} AS {q(col.name)}")
+        expr = (
+            surv_map.get(col.name)
+            or col.expression
+            or (q(col.source_column) if col.source_column else None)
+        )
+        if not expr and col.uncompiled_derivation:
+            msg = (
+                f"model {spec.table_name!r}, column {col.name!r}: candidates, joinVia and "
+                "structured expressions are not compiled; give the column an expression"
+            )
+            raise ValueError(msg)
+        projections.append(f"    {_curated_cast_sql(col, expr or q(col.name))} AS {q(col.name)}")
     select_body = ",\n".join(projections) if projections else "    *"
 
     base_source = spec.base_table or (
@@ -247,7 +291,9 @@ def render_curated_select_sql(
 def emit_ingested_sql(spec: TableTransformSpec, *, source_expr: str | None = None) -> str:
     """Emit a standalone committed SQL script for an ingested model."""
     relation = spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
-    from_rel = source_expr or qq(relation)
+    from_rel = source_expr or (
+        q(relation) if relation == f"raw_{spec.table_name}" else qq(relation)
+    )
     select_sql = render_ingested_select_sql(spec, from_relation=from_rel)
     return (
         f"-- Model: {_comment_text(spec.node_id)}\n"
@@ -285,7 +331,12 @@ def emit_sql_for_spec(
     del plan
     by_table = {s.table_name: s.node_id for s in specs_by_node.values()}
     if spec.role == NodeRole.INGESTED:
-        return emit_ingested_sql(spec)
+        return emit_ingested_sql(
+            spec,
+            source_expr=q(spec.source.relation)
+            if spec.source is not None and spec.source.relation in specs_by_node
+            else None,
+        )
     return emit_curated_sql(
         spec,
         relation_resolver=lambda dep: (
