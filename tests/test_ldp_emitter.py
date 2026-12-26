@@ -35,7 +35,7 @@ def _commerce_documents() -> list[dict[str, object]]:
                         "stage": "ingested",
                         "output": {"tableName": "customers"},
                         "source": {"kind": "delimited", "relation": "raw_customers"},
-                        "ingestion": {"mode": "merge", "orderBy": ["_load_ts"]},
+                        "ingestion": {"mode": "overwrite"},
                     }
                 },
                 "elements": [
@@ -250,20 +250,20 @@ def test_expectation_to_ldp_rendering_and_severity() -> None:
 
     assert (
         expectation_to_ldp(not_null).render()  # type: ignore[union-attr]
-        == "CONSTRAINT not_null_order_id EXPECT (order_id IS NOT NULL) ON VIOLATION FAIL UPDATE"
+        == "CONSTRAINT `not_null_order_id` EXPECT (`order_id` IS NOT NULL) ON VIOLATION FAIL UPDATE"
     )
     assert (
         expectation_to_ldp(in_set, error_action=OnViolation.DROP_ROW).render()  # type: ignore[union-attr]
-        == "CONSTRAINT in_set_tier EXPECT (tier IS NULL OR tier IN ('standard', 'preferred')) "
+        == "CONSTRAINT `in_set_tier` EXPECT (`tier` IS NULL OR `tier` IN ('standard', 'preferred')) "
         "ON VIOLATION DROP ROW"
     )
     assert (
         expectation_to_ldp(between).render()  # type: ignore[union-attr]
-        == "CONSTRAINT between_qty EXPECT (qty IS NULL OR (qty > 1 AND qty <= 99))"
+        == "CONSTRAINT `between_qty` EXPECT (`qty` IS NULL OR (`qty` > 1 AND `qty` <= 99))"
     )
     assert (
         expectation_to_ldp(regex).render()  # type: ignore[union-attr]
-        == "CONSTRAINT regex_sku EXPECT (sku IS NULL OR sku RLIKE '^SKU-[0-9]{4}$')"
+        == "CONSTRAINT `regex_sku` EXPECT (`sku` IS NULL OR `sku` RLIKE '^SKU-[0-9]{4}$')"
     )
 
 
@@ -321,31 +321,31 @@ def test_emit_ldp_project_sql_manifest_and_determinism() -> None:
     ]
 
     cust_sql = out1.files["sql/ingested_customers.sql"]
-    assert "CREATE OR REFRESH STREAMING TABLE ingested_customers" in cust_sql
-    assert "FROM STREAM(LIVE.raw_customers)" in cust_sql
-    assert "CONSTRAINT not_null_customer_id EXPECT (customer_id IS NOT NULL)" in cust_sql
+    assert "CREATE OR REFRESH MATERIALIZED VIEW `ingested_customers`" in cust_sql
+    assert "FROM LIVE.`raw_customers`" in cust_sql
+    assert "CONSTRAINT `not_null_customer_id` EXPECT (`customer_id` IS NOT NULL)" in cust_sql
     assert (
-        "CONSTRAINT in_set_tier EXPECT (tier IS NULL OR tier IN ('standard', 'preferred', 'enterprise'))"
+        "CONSTRAINT `in_set_tier` EXPECT (`tier` IS NULL OR `tier` IN ('standard', 'preferred', 'enterprise'))"
         in cust_sql
     )
     assert (
-        "CONSTRAINT regex_customer_id EXPECT (customer_id IS NULL OR customer_id RLIKE '^CUST-[0-9]{4}$')"
+        "CONSTRAINT `regex_customer_id` EXPECT (`customer_id` IS NULL OR `customer_id` RLIKE '^CUST-[0-9]{4}$')"
         in cust_sql
     )
 
     orders_sql = out1.files["sql/ingested_orders.sql"]
-    assert "CREATE OR REFRESH MATERIALIZED VIEW ingested_orders" in orders_sql
-    assert "FROM LIVE.raw_orders" in orders_sql
+    assert "CREATE OR REFRESH MATERIALIZED VIEW `ingested_orders`" in orders_sql
+    assert "FROM LIVE.`raw_orders`" in orders_sql
     assert (
-        "CONSTRAINT between_total_cents EXPECT (total_cents IS NULL OR (total_cents > 0 AND total_cents <= 500000))"
+        "CONSTRAINT `between_total_cents` EXPECT (`total_cents` IS NULL OR (`total_cents` > 0 AND `total_cents` <= 500000))"
         in orders_sql
     )
 
     gold_sql = out1.files["sql/gold_order_summary.sql"]
-    assert "CREATE OR REFRESH MATERIALIZED VIEW gold_order_summary" in gold_sql
-    assert "CAST(COUNT(o.order_id) AS BIGINT) AS order_count" in gold_sql
-    assert "FROM LIVE.ingested_customers AS c" in gold_sql
-    assert "LEFT JOIN LIVE.ingested_orders AS o ON c.customer_id = o.customer_id" in gold_sql
+    assert "CREATE OR REFRESH MATERIALIZED VIEW `gold_order_summary`" in gold_sql
+    assert "CAST(COUNT(o.order_id) AS BIGINT) AS `order_count`" in gold_sql
+    assert "FROM LIVE.`ingested_customers` AS `c`" in gold_sql
+    assert "LEFT JOIN LIVE.`ingested_orders` AS `o` ON c.customer_id = o.customer_id" in gold_sql
 
 
 def test_emit_ldp_project_with_custom_suites_and_drop_row() -> None:
@@ -378,11 +378,11 @@ def test_emit_ldp_project_with_custom_suites_and_drop_row() -> None:
     )
     orders_sql = proj.files["sql/ingested_orders.sql"]
     assert (
-        "CONSTRAINT not_null_order_id EXPECT (order_id IS NOT NULL) ON VIOLATION DROP ROW"
+        "CONSTRAINT `not_null_order_id` EXPECT (`order_id` IS NOT NULL) ON VIOLATION DROP ROW"
         in orders_sql
     )
     assert (
-        "CONSTRAINT between_total_cents EXPECT (total_cents IS NULL OR (total_cents >= 100))"
+        "CONSTRAINT `between_total_cents` EXPECT (`total_cents` IS NULL OR (`total_cents` >= 100))"
         in orders_sql
     )
     assert "ON VIOLATION FAIL UPDATE" not in orders_sql

@@ -123,7 +123,11 @@ def test_value_is_stored_the_same_alone_among_others_and_from_a_file(
 
 @pytest.mark.parametrize("from_file", [False, True])
 def test_string_key_compares_the_text_of_the_value(tmp_path: Path, from_file: bool) -> None:
-    compile_documents([_doc(mode="merge", label={"scalarType": "string"})], tmp_path / "out")
+    compile_documents(
+        [_doc(mode="merge", label={"scalarType": "string"})],
+        tmp_path / "out",
+        outputs=("sql", "dbt", "quality"),
+    )
     engine = DuckDbEngine()
     for index, key in enumerate(["5", "5.0", "5"]):
         file = tmp_path / f"{index}.csv"
@@ -143,7 +147,11 @@ def test_whole_numbers_then_fractions_load_into_a_decimal_column(
     tmp_path: Path, kind: str, expression: str
 ) -> None:
     doubled = _computed(expression, "decimal")
-    compile_documents([_doc(kind, "merge", price=MONEY, doubled=doubled)], tmp_path)
+    compile_documents(
+        [_doc(kind, "merge", price=MONEY, doubled=doubled)],
+        tmp_path,
+        outputs=("sql", "dbt", "quality"),
+    )
     engine = DuckDbEngine()
     for index, price in enumerate([Decimal("5"), Decimal("7.25")]):
         row = {"sku": f"s{index}", "price": price, "meta_source_checksum": f"h{index}"}
@@ -221,11 +229,16 @@ def test_typed_source_refuses_an_undeclared_decimal(tmp_path: Path) -> None:
         _load(tmp_path, [{"sku": "a", "price": Decimal("1.5")}])
 
 
-@pytest.mark.parametrize("source", ["PRICE", '"raw_prices".price', "raw_prices . price"])
-def test_typed_source_column_may_be_spelled_another_way(tmp_path: Path, source: str) -> None:
+@pytest.mark.parametrize(
+    ("source", "raw_name"),
+    [("PRICE", "price"), ("list price", "list price"), ("raw.price", "raw.price")],
+)
+def test_typed_source_column_may_be_spelled_another_way(
+    tmp_path: Path, source: str, raw_name: str
+) -> None:
     price = {**MONEY, **_from(source, "decimal")}
     compile_documents([_doc("parquet", price=price)], tmp_path)
-    assert _load(tmp_path, [{"sku": "a", "price": LONG}])[0]["price"] == LONG
+    assert _load(tmp_path, [{"sku": "a", raw_name: LONG}])[0]["price"] == LONG
 
 
 @pytest.mark.parametrize(
@@ -264,10 +277,10 @@ def test_manifest_without_raw_types_is_refused(tmp_path: Path) -> None:
 
 
 @pytest.mark.apache_spark
-def test_spark_loads_a_decimal_from_a_backtick_quoted_column(
+def test_spark_loads_a_decimal_from_a_quoted_column_name(
     tmp_path: Path, spark_session: Any
 ) -> None:
-    price = {**MONEY, **_from("`list price`", "decimal")}
+    price = {**MONEY, **_from("list price", "decimal")}
     compile_documents([_doc("parquet", price=price)], tmp_path)
     engine = SparkSqlEngine(spark_session, use_temp_views=True)
     rows = run_committed_artifacts(

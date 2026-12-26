@@ -302,7 +302,12 @@ def test_orders_excel_roundtrip_with_expert_edits_and_compile(tmp_path: Path) ->
     assert any(exp.description == "Order totals must not be negative" for exp in suite.expectations)
 
     compiled_dir = tmp_path / "compiled"
-    manifest = compile_documents([reconstructed], compiled_dir, project_name="commerce_orders")
+    manifest = compile_documents(
+        [reconstructed],
+        compiled_dir,
+        project_name="commerce_orders",
+        outputs=("sql", "dbt", "quality"),
+    )
     assert (compiled_dir / "manifest.json").is_file()
     assert (compiled_dir / "sql" / "ingested_orders.sql").is_file()
     assert (compiled_dir / "quality" / "orders.json").is_file()

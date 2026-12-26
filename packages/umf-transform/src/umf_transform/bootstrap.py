@@ -14,6 +14,7 @@ from typing import Any
 from umf_quality.evaluator import TabularQualityExecutor
 from umf_quality.models import ColumnProfile, Expectation, QualityStage, TableProfile
 from umf_quality.spark_profiler import SparkNativeProfiler, profile_to_expectations
+from umf_transform.sql_identifiers import quote_ansi
 
 _VALID_SOURCE_KINDS = frozenset({"delimited", "parquet", "json", "jdbc"})
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -394,7 +395,7 @@ def bootstrap_from_duckdb(
     max_distinct_enum: int = 12,
 ) -> dict[str, Any]:
     """Inspect a DuckDB table via ``DESCRIBE`` + row sampling into a canonical UMF 0.10.0 doc."""
-    quoted = '"' + table_name.replace('"', '""') + '"'
+    quoted = quote_ansi(table_name, limit_bytes=False)
     describe_rows = connection.execute(f"DESCRIBE {quoted}").fetchall()
     if not describe_rows:
         msg = f"DuckDB table {table_name!r} returned no columns from DESCRIBE"

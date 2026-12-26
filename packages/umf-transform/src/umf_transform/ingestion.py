@@ -10,6 +10,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from umf_transform.sql_identifiers import quote_ansi
+
 _FORBIDDEN_SECRET_KEYS = frozenset({
     "password",
     "secret",
@@ -87,10 +89,6 @@ def _combine_location_and_pattern(location: str, pattern: str | None) -> str:
     if location.endswith(pattern):
         return location
     return f"{location.rstrip('/')}/{pattern.lstrip('/')}"
-
-
-def _quote_ident(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
 
 
 @dataclass(frozen=True)
@@ -530,9 +528,9 @@ def _parquet_read_plan(spec: ParquetSourceSpec) -> dict[str, Any]:
 
 def _json_projection_expr(proj: JsonProjection) -> str:
     clean_path = proj.path.removeprefix("$.")
-    expr = ".".join(_quote_ident(seg) for seg in clean_path.split(".") if seg)
+    expr = ".".join(quote_ansi(seg, limit_bytes=False) for seg in clean_path.split(".") if seg)
     target_type = _SQL_SCALAR_TYPE.get(proj.scalar_type, "VARCHAR")
-    return f"TRY_CAST({expr} AS {target_type}) AS {_quote_ident(proj.alias)}"
+    return f"TRY_CAST({expr} AS {target_type}) AS {quote_ansi(proj.alias)}"
 
 
 def _json_read_plan(spec: JsonSourceSpec) -> dict[str, Any]:

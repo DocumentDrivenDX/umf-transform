@@ -42,6 +42,5 @@ Description text for the schema:
 Also for `ingestionSpec`: `mode: merge` requires a declared primary key; after casting, a
 NULL or empty key value, or a failed cast on a key column, fails the run.
 
-In Databricks LDP the duplicate-key rule applies per micro-batch: the dataset is a streaming
-table, so rows of one key arriving in different micro-batches are not compared with each other.
+Databricks LDP output is refused for tables with ingestion mode `merge`.
 The dbt and DuckDB runs evaluate the whole landing relation as one batch.

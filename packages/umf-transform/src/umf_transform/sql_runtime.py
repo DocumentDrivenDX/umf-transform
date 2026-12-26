@@ -16,6 +16,7 @@ from contextlib import AbstractContextManager, contextmanager
 from typing import Any, Protocol, runtime_checkable
 
 from umf_transform.raw_rows import typed_rows
+from umf_transform.sql_identifiers import quote_ansi
 
 _DATE_FORMAT_TOKENS: dict[str, str] = {
     "yyyy": "%Y",
@@ -65,6 +66,7 @@ _ZONE_LETTERS_MESSAGE = (
     "supported zone pattern letters: X, XX, XXX, XXXX, x, xx, xxx, xxxx, Z, ZZ, ZZZ"
 )
 _RAISE_ERROR_RE = re.compile(r"\braise_error\s*\(", re.IGNORECASE)
+_CREATE_VIEW_RE = re.compile(r'CREATE OR REPLACE VIEW "((?:[^"]|"")+)"(?= AS )')
 _TEMPORAL_FN_RE = re.compile(r"\b(TRY_TO_DATE|TRY_TO_TIMESTAMP)\s*\(", re.IGNORECASE)
 
 
@@ -297,13 +299,25 @@ def _parse_temporal_sql(expr: str, raw_fmt: str, *, is_date: bool) -> str:
     return f"CAST({parsed} AS DATE)" if is_date else parsed
 
 
+def _backtick_to_double_quote(token: str) -> str:
+    """Rewrite a closed Spark backtick identifier as a DuckDB double-quoted one."""
+    if len(token) < 2 or token[-1] != "`" or token.count("`") % 2 != 0:
+        return token
+    name = token[1:-1].replace("``", "`")
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _map_raise_error(chunk: str) -> str:
     """Replace Spark ``raise_error`` with DuckDB ``error`` in an unquoted/uncommented span."""
     return _RAISE_ERROR_RE.sub("error(", chunk)
 
 
 def adapt_sql_for_duckdb(sql: str) -> str:
-    """Normalize emitted SQL into DuckDB-compatible SQL outside quotes and comments."""
+    """Normalize emitted Spark SQL into DuckDB-compatible SQL.
+
+    Rewrites outside quotes and comments only, and turns backtick-quoted
+    identifiers into double-quoted ones.
+    """
     out: list[str] = []
     plain_start = 0
     idx = 0
@@ -323,7 +337,8 @@ def adapt_sql_for_duckdb(sql: str) -> str:
                     else _scan_block_comment(sql, idx)
                 )
             )
-            out.append(sql[idx:end_idx])
+            token = sql[idx:end_idx]
+            out.append(_backtick_to_double_quote(token) if ch == "`" else token)
             idx = end_idx
             plain_start = idx
             continue
@@ -399,9 +414,7 @@ def require_transactions(engine: SqlEngine) -> TransactionalEngine:
 
 
 def _quote_ident(identifier: str) -> str:
-    """Double-quote a SQL identifier safely."""
-    escaped = identifier.replace('"', '""')
-    return f'"{escaped}"'
+    return quote_ansi(identifier, limit_bytes=False)
 
 
 class DuckDbEngine:
@@ -415,6 +428,18 @@ class DuckDbEngine:
         import duckdb
 
         self._conn = duckdb.connect(database)
+        self._registered: set[int] = set()
+
+    def _table_oids(self, table_name: str) -> set[int]:
+        """Catalog id of the current table *table_name*; a replaced table gets a new one.
+
+        DuckDB ignores only ASCII case in names, as ``bytes.lower`` does.
+        """
+        found = self._conn.execute(
+            "SELECT table_oid, table_name FROM duckdb_tables() WHERE schema_name = current_schema()"
+        ).fetchall()
+        wanted = table_name.encode().lower()
+        return {oid for oid, name in found if name.encode().lower() == wanted}
 
     def register_rows(
         self,
@@ -427,6 +452,7 @@ class DuckDbEngine:
         col_defs = ", ".join(f"{_quote_ident(col)} {kind}" for col, kind in columns.items())
         quoted_table = _quote_ident(table_name)
         self._conn.execute(f"CREATE OR REPLACE TABLE {quoted_table} ({col_defs})")
+        self._registered |= self._table_oids(table_name)
 
         col_list = ", ".join(_quote_ident(col) for col in columns)
         placeholders = ", ".join("?" for _ in columns)
@@ -436,10 +462,21 @@ class DuckDbEngine:
         )
 
     def execute_model(self, node_id: str, sql: str) -> None:
-        """Split, DuckDB-adapt, and execute committed *sql* for *node_id*."""
+        """Split, DuckDB-adapt, and execute committed *sql* for *node_id*.
+
+        A view that takes the name of a registered table is created as a table, because DuckDB
+        cannot replace a table with a view. A table that a model created is not replaced.
+        """
         del node_id
-        for stmt in split_sql_statements(sql):
-            self._conn.execute(adapt_sql_for_duckdb(stmt))
+        for raw_stmt in split_sql_statements(sql):
+            stmt = adapt_sql_for_duckdb(raw_stmt)
+            view = _CREATE_VIEW_RE.match(stmt)
+            name = view[1].replace('""', '"') if view else ""
+            if self._registered.isdisjoint(self._table_oids(name)):
+                self._conn.execute(stmt)
+            else:
+                self._conn.execute(stmt.replace("VIEW", "TABLE", 1))
+                self._registered |= self._table_oids(name)
 
     def fetch_rows(self, table_name: str) -> list[dict[str, Any]]:
         """Query all rows from *table_name* as dicts."""

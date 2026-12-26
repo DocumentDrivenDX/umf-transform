@@ -16,7 +16,7 @@ from umf_transform.compile import compile_documents
 
 @pytest.fixture
 def compiled(tmp_path: Path) -> tuple[Path, dict[str, Any], list[str], list[str]]:
-    docs = [_customer_order_summary_doc(), _orders_doc(), _customers_doc()]
+    docs = [_customer_order_summary_doc(), _orders_doc(), _customers_doc("overwrite")]
     out = tmp_path / "out"
     manifest = compile_documents(docs, out)
     specs, plan = parse_documents(docs)

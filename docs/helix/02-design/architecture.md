@@ -86,7 +86,7 @@ flowchart LR
 
 - **Direct SQL emitter (`emitters/sql.py`)**: builds raw-to-ingested cast expressions (formatted dates and timestamps try each `castFormat` and `fallbackFormats` pattern with `TRY_TO_TIMESTAMP` and take the first non-null result with `COALESCE`, wrapped in `CAST(... AS DATE)` for dates; unformatted columns use `TRY_CAST`, or `CAST` for typed sources) and curated/gold derivation & survivorship SQL (`COALESCE`, joins, group-by, filters) directly from `TableTransformSpec` and `LogicalPlan`.
 - **dbt emitter (`emitters/dbt.py`)**: sibling emitter consuming `LogicalPlan`, `schema_facts`, `adapter`, and shared `emitters.sql` projection helpers to emit `dbt_project.yml`, `models/schema.yml` (with type-faithful `accepted_values` scalars, `relationships` tests, and `unique` tests for single-column record keys), and `models/<node_id>.sql` using `{{ source(...) }}` and `{{ ref(...) }}`.
-- **Databricks LDP emitter (`emitters/ldp.py`)**: sibling emitter producing `pipeline.json` and `ldp/sql/<node_id>.sql` with `CREATE OR REFRESH` datasets and inline `CONSTRAINT ... EXPECT (...) ON VIOLATION` clauses derived from each node's quality suite; it imports only core IR, adapter, shared SQL helpers, and `umf_quality`.
+- **Databricks LDP emitter (`emitters/ldp.py`)**: sibling emitter producing `pipeline.json` and `ldp/sql/<node_id>.sql` with `CREATE OR REFRESH` datasets and inline `CONSTRAINT ... EXPECT (...) ON VIOLATION` clauses derived from each node's quality suite; it imports only core IR, adapter, shared SQL helpers, and `umf_quality`. It refuses tables with ingestion mode `merge`.
 
 ## Quality executor seam
 
@@ -98,14 +98,14 @@ flowchart LR
 
 ## Committed-Artifact Compile Spine
 
-`umf_transform.compile.compile_documents(documents, output_dir, *, project_name="umf_pipeline")`:
+`umf_transform.compile.compile_documents(documents, output_dir, *, project_name="umf_pipeline", outputs=OUTPUTS)` writes the outputs chosen with `outputs` (`sql`, `dbt`, `quality`, `ldp`; default all four). Artifact filenames map every logical name through `artifact_names.artifact_stem`: a name that is already a safe lowercase identifier (`[a-z0-9_][a-z0-9_-]*`, excluding Windows device names like `con` and the reserved `_umf_` prefix) keeps its spelling; any other UMF-legal name becomes `_umf_` followed by the UTF-8 hex encoding of its bytes, so stems stay injective and portable across filesystems. Below, `<stem>` denotes `artifact_stem` applied to the referenced name:
 
 1. Parses all input documents via `adapter.parse_documents` and builds a validated, cycle-checked `LogicalPlan`.
-2. Emits deterministic `sql/<node_id>.sql` files in topological order.
-3. Emits a complete `dbt/` project (`dbt_project.yml`, `models/sources.yml`, `models/schema.yml`, `models/<node_id>.sql`).
-4. Synthesizes `quality/<table_name>.json` expectation suites and matching `quality/<table_name>.gx.json` Great Expectations exports via `umf_quality.baseline` and `umf_quality.gx_suite`.
-5. Emits a Databricks LDP project (`ldp/pipeline.json` plus `ldp/sql/<node_id>.sql` with inline dataset constraints).
-6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact. Each non-source node records its `table_name`, which names its `quality/<table_name>.json` suite; node ids and table names must be unique, ignoring case, and no table name may be the node id of another model; no two models may write the same quality file. Each ingested node records `raw_types`: the declared SQL type of each raw column that a plain model column reads, or `null` for a source that arrives as text.
+2. Emits deterministic `sql/<stem of node_id>.sql` files in topological order.
+3. Emits a complete `dbt/` project (`dbt_project.yml`, `models/sources.yml`, `models/schema.yml`, `models/<stem of node_id>.sql`).
+4. Synthesizes `quality/<stem of table_name>.json` expectation suites and matching `quality/<stem of table_name>.gx.json` Great Expectations exports via `umf_quality.baseline` and `umf_quality.gx_suite`.
+5. Emits a Databricks LDP project (`ldp/pipeline.json` plus `ldp/sql/<stem of node_id>.sql` with inline dataset constraints).
+6. Writes `manifest.json` sorted by relative path with SHA-256 checksums for every emitted artifact. Each non-source node records its `table_name`, whose stem names its `quality/<stem of table_name>.json` suite; node ids and table names must be unique, ignoring case, and no table name may be the node id of another model; no two models may write the same quality file. Each ingested node records `raw_types`: the declared SQL type of each raw column that a plain model column reads, or `null` for a source that arrives as text.
 
 ## Incremental Load and Provenance
 
