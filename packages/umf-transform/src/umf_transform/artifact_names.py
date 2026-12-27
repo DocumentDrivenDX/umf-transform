@@ -7,7 +7,7 @@ import re
 from umf_transform.sql_identifiers import check_identifier
 
 _ENCODED_PREFIX = "_umf_"
-_DEVICE_NAMES = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])")
+_DEVICE_NAMES = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])")
 _SAFE_NAME = re.compile(r"[a-z0-9_][a-z0-9_-]*")
 
 
