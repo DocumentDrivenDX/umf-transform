@@ -26,6 +26,12 @@ _LITERAL_Z_TIMESTAMP = ColumnTransform(
     "raw_value", "timestamp", cast_format="yyyy-MM-dd'T'HH:mm:ss'Z'"
 )
 _ZONED_TIMESTAMP = ColumnTransform("raw_value", "timestamp", cast_format="yyyy-MM-dd'T'HH:mm:ssXXX")
+_BACKSLASH_TIMESTAMP = ColumnTransform(
+    "raw_value",
+    "timestamp",
+    cast_format=r"yyyy'\'MM",
+    fallback_formats=(r"yyyy'\\'dd",),
+)
 
 
 @pytest.mark.apache_spark
@@ -56,6 +62,12 @@ _ZONED_TIMESTAMP = ColumnTransform("raw_value", "timestamp", cast_format="yyyy-M
             ["2026-02-19 23:30:00"],
             id="zoned-timestamp",
         ),
+        pytest.param(
+            _BACKSLASH_TIMESTAMP,
+            "(1, '2026\\\\01')",
+            ["2026-01-01 00:00:00"],
+            id="backslash-in-pattern",
+        ),
     ],
 )
 def test_formatted_temporal_cast_on_spark(
@@ -67,12 +79,14 @@ def test_formatted_temporal_cast_on_spark(
         "ORDER BY pos"
     )
     if column == _ZONED_TIMESTAMP and os.environ.get("UMF_TEST_SPARK") != "apache":
-        from pyspark.errors import PySparkException
-
-        # Sail rejects quoted pattern literals. Apache honors both the literal
-        # and the offset in the same emitted SQL.
-        with pytest.raises(PySparkException, match="unsupported pattern letter 'T'"):
-            spark_session.sql(sql).collect()
+        config = "spark.sql.session.timeZone"
+        original = spark_session.conf.get(config)
+        spark_session.conf.set(config, "UTC")
+        try:
+            rows = spark_session.sql(sql).collect()
+        finally:
+            spark_session.conf.set(config, original)
+        assert [row[0] for row in rows] == expected
         return
 
     rows = spark_session.sql(sql).collect()
@@ -244,6 +258,25 @@ def test_duckdb_percent_in_quoted_text_is_doubled() -> None:
             f"SELECT {sql} FROM (VALUES ('2026%02')) AS inputs(raw_value)"
         ).fetchall()
     assert rows == [(datetime.datetime(2026, 2, 1),)]
+
+
+def test_cast_format_with_backslash_is_spark_escaped() -> None:
+    column = ColumnTransform("raw_value", "timestamp", cast_format=r"yyyy'\'MM")
+
+    assert cast_column_sql(column) == r"TRY_TO_TIMESTAMP(`raw_value`, 'yyyy\'\\\'MM')"
+
+
+def test_duckdb_backslash_in_pattern_parses_the_literal_separator() -> None:
+    column = ColumnTransform("raw_value", "timestamp", cast_format=r"yyyy'\'MM")
+    adapted = adapt_sql_for_duckdb(cast_column_sql(column))
+
+    assert adapted == r"""TRY_STRPTIME(CAST("raw_value" AS VARCHAR), '%Y\%m')"""
+    with duckdb.connect(config={"threads": 2}) as conn:
+        rows = conn.execute(
+            rf"SELECT {adapted} FROM (VALUES ('2026\01')) AS inputs(raw_value)"
+        ).fetchall()
+
+    assert rows == [(datetime.datetime(2026, 1, 1),)]
 
 
 @pytest.mark.parametrize(
