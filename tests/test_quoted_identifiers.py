@@ -414,7 +414,8 @@ def test_dotted_relation_is_quoted_per_part_in_every_target(tmp_path: Path) -> N
     out = tmp_path / "c"
     compile_documents(_dotted_documents(), out, project_name="p")
     assert "FROM `memory`.`raw`.`orders`" in _text(out, "sql/ingested_orders.sql")
-    assert "FROM LIVE.`memory`.`raw`.`orders`" in _text(out, "ldp/sql/ingested_orders.sql")
+    assert "FROM `memory`.`raw`.`orders`" in _text(out, "ldp/sql/ingested_orders.sql")
+    assert "LIVE." not in _text(out, "ldp/sql/ingested_orders.sql")
     assert "{{ source('raw', 'memory.raw.orders') }}" in _text(
         out, "dbt/models/ingested_orders.sql"
     )
