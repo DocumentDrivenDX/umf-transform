@@ -27,7 +27,7 @@ from umf_transform.emitters.sql import (
 from umf_transform.ir import LogicalPlan, NodeRole
 from umf_transform.sql_identifiers import quote_spark as q
 from umf_transform.sql_identifiers import quote_spark_qualified as qq
-from umf_transform.sql_identifiers import spark_string_literal
+from umf_transform.sql_identifiers import spark_string_literal, split_qualified
 
 _IDENT_RE = re.compile(r"[^A-Za-z0-9_]+")
 
@@ -224,12 +224,12 @@ def _render_dataset_sql(
     if spec.role == NodeRole.INGESTED:
         from_rel = spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
         dataset_kind = "MATERIALIZED VIEW"
-        quoted = (
-            q(from_rel)
-            if from_rel == f"raw_{spec.table_name}" or from_rel in by_node
-            else qq(from_rel)
-        )
-        select_sql = render_ingested_select_sql(spec, from_relation=f"LIVE.{quoted}")
+        if from_rel == f"raw_{spec.table_name}" or from_rel in by_node:
+            select_sql = render_ingested_select_sql(spec, from_relation=f"LIVE.{q(from_rel)}")
+        elif len(split_qualified(from_rel)) > 1:
+            select_sql = render_ingested_select_sql(spec, from_relation=qq(from_rel))
+        else:
+            select_sql = render_ingested_select_sql(spec, from_relation=f"LIVE.{qq(from_rel)}")
     else:
         dataset_kind = (
             "STREAMING TABLE" if spec.materialization == "streaming_table" else "MATERIALIZED VIEW"
