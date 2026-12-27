@@ -348,6 +348,26 @@ def test_emit_ldp_project_sql_manifest_and_determinism() -> None:
     assert "LEFT JOIN LIVE.`ingested_orders` AS `o` ON c.customer_id = o.customer_id" in gold_sql
 
 
+def test_emit_ldp_project_external_catalog_qualified_source_has_no_live_prefix() -> None:
+    docs = _commerce_documents()
+    for doc in docs:
+        if doc["id"] == "commerce.customers":
+            doc["modules"][0]["extensions"]["umf.transform"]["source"]["relation"] = (
+                "catalog.commerce.raw_customers"
+            )
+    specs, plan = parse_documents(docs)
+
+    proj = emit_ldp_project(specs, plan, pipeline_name="commerce_ldp")
+    cust_sql = proj.files["sql/ingested_customers.sql"]
+    orders_sql = proj.files["sql/ingested_orders.sql"]
+    gold_sql = proj.files["sql/gold_order_summary.sql"]
+
+    assert "FROM `catalog`.`commerce`.`raw_customers`" in cust_sql
+    assert "LIVE." not in cust_sql
+    assert "FROM LIVE.`raw_orders`" in orders_sql
+    assert "FROM LIVE.`ingested_customers` AS `c`" in gold_sql
+
+
 def test_emit_ldp_project_with_custom_suites_and_drop_row() -> None:
     docs = _commerce_documents()
     specs, plan = parse_documents(docs)
