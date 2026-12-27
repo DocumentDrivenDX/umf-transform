@@ -26,7 +26,12 @@ from umf_transform.schema_facts import (
     column_tests,
     primary_key_columns,
 )
-from umf_transform.sql_identifiers import check_identifier, quote_spark, quote_spark_qualified
+from umf_transform.sql_identifiers import (
+    check_identifier,
+    quote_spark,
+    quote_spark_qualified,
+    split_qualified,
+)
 
 _PLAIN_YAML = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .-]*")
 
@@ -104,19 +109,53 @@ def _render_dbt_project_yml(project_name: str, profile_name: str) -> str:
     return yaml.safe_dump(payload, sort_keys=False)
 
 
-def _render_sources_yml(plan: LogicalPlan) -> str:
-    source_nodes = sorted(
-        node.node_id for node in plan.nodes.values() if node.role == NodeRole.SOURCE
-    )
-    payload = {
-        "version": 2,
-        "sources": [
-            {
-                "name": "raw",
-                "tables": [{"name": name} for name in source_nodes],
-            }
-        ],
-    }
+def _source_layout(
+    source_nodes: Sequence[str],
+) -> tuple[list[dict[str, object]], dict[str, tuple[str, str]]]:
+    """Group source relations into sources.yml blocks.
+
+    Unqualified names stay tables of the ``raw`` source; qualified relations are grouped
+    by database and schema with each part emitted per dbt conventions. Returns the block
+    list and a relation -> (source name, table name) map for ``source()`` references.
+    """
+    plain: list[str] = []
+    qualified: dict[tuple[str | None, str], list[tuple[str, str]]] = {}
+    for name in source_nodes:
+        parts = split_qualified(name)
+        if len(parts) == 1:
+            plain.append(name)
+            continue
+        database = parts[0] if len(parts) == 3 else None
+        qualified.setdefault((database, parts[-2]), []).append((name, parts[-1]))
+
+    blocks: list[dict[str, object]] = []
+    refs: dict[str, tuple[str, str]] = {}
+    used: set[str] = set()
+    if plain or not qualified:
+        blocks.append({"name": "raw", "tables": [{"name": name} for name in plain]})
+        used.add("raw")
+        refs.update({name: ("raw", name) for name in plain})
+    for (database, schema), entries in sorted(
+        qualified.items(), key=lambda item: (item[0][1], item[0][0] or "")
+    ):
+        name = schema
+        counter = 2
+        while name in used:
+            name = f"{schema}_{counter}"
+            counter += 1
+        used.add(name)
+        block: dict[str, object] = {"name": name}
+        if database is not None:
+            block["database"] = database
+        block["schema"] = schema
+        block["tables"] = [{"name": table, "identifier": table} for _, table in entries]
+        blocks.append(block)
+        refs.update({relation: (name, table) for relation, table in entries})
+    return blocks, refs
+
+
+def _render_sources_yml(blocks: Sequence[Mapping[str, object]]) -> str:
+    payload = {"version": 2, "sources": list(blocks)}
     return yaml.safe_dump(payload, sort_keys=False)
 
 
@@ -170,6 +209,7 @@ def _render_model_sql(
     plan: LogicalPlan,
     by_table: Mapping[str, TableTransformSpec],
     by_node: Mapping[str, TableTransformSpec],
+    source_refs: Mapping[str, tuple[str, str]],
 ) -> str:
     node = plan.nodes[spec.node_id]
     mat = (
@@ -188,11 +228,13 @@ def _render_model_sql(
     config_header = f"{{{{ config(materialized='{mat}'{alias}) }}}}\n\n"
     if spec.role == NodeRole.INGESTED and spec.source is not None:
         relation = spec.source.relation
-        source_ref = (
-            f"{{{{ ref({_jinja_literal(artifact_stem(relation))}) }}}}"
-            if relation in by_node
-            else f"{{{{ source('raw', {_jinja_literal(relation)}) }}}}"
-        )
+        if relation in by_node:
+            source_ref = f"{{{{ ref({_jinja_literal(artifact_stem(relation))}) }}}}"
+        else:
+            source_name, table_name = source_refs[relation]
+            source_ref = (
+                f"{{{{ source({_jinja_literal(source_name)}, {_jinja_literal(table_name)}) }}}}"
+            )
         return config_header + render_ingested_select_sql(spec, from_relation=source_ref) + "\n"
 
     def resolve_ref(dep: str) -> str:
@@ -216,15 +258,19 @@ def emit_dbt_project(
     by_node = {spec.node_id: spec for spec in specs}
     by_table = {spec.table_name: spec for spec in specs}
     ordered_specs = [by_node[nid] for nid in plan.topological_order() if nid in by_node]
+    source_nodes = sorted(
+        node.node_id for node in plan.nodes.values() if node.role == NodeRole.SOURCE
+    )
+    source_blocks, source_refs = _source_layout(source_nodes)
 
     files: dict[str, str] = {
         "dbt_project.yml": _render_dbt_project_yml(project_name, profile_name),
-        "models/sources.yml": _render_sources_yml(plan),
+        "models/sources.yml": _render_sources_yml(source_blocks),
         "models/schema.yml": _render_schema_yml(ordered_specs, by_table),
     }
     for spec in ordered_specs:
         files[f"models/{artifact_stem(spec.node_id)}.sql"] = _render_model_sql(
-            spec, plan, by_table, by_node
+            spec, plan, by_table, by_node, source_refs
         )
     return DbtProjectFiles(files=dict(sorted(files.items())))
 

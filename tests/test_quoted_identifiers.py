@@ -429,9 +429,43 @@ def test_dotted_relation_is_quoted_per_part_in_every_target(tmp_path: Path) -> N
     assert "FROM `memory`.`raw`.`orders`" in _text(out, "sql/ingested_orders.sql")
     assert "FROM `memory`.`raw`.`orders`" in _text(out, "ldp/sql/ingested_orders.sql")
     assert "LIVE." not in _text(out, "ldp/sql/ingested_orders.sql")
-    assert "{{ source('raw', 'memory.raw.orders') }}" in _text(
-        out, "dbt/models/ingested_orders.sql"
+    assert "{{ source('raw', 'orders') }}" in _text(out, "dbt/models/ingested_orders.sql")
+
+
+def test_dbt_sources_yml_splits_qualified_relations(tmp_path: Path) -> None:
+    out = tmp_path / "c"
+    compile_documents(_dotted_documents(), out, project_name="p")
+    sources = yaml.safe_load(_text(out, "dbt/models/sources.yml"))
+    [catalog_source] = sources["sources"]
+    assert catalog_source == {
+        "name": "raw",
+        "database": "memory",
+        "schema": "raw",
+        "tables": [{"name": "orders", "identifier": "orders"}],
+    }
+    assert "{{ source('raw', 'orders') }}" in _text(out, "dbt/models/ingested_orders.sql")
+
+    schema_only = _module(
+        "orders",
+        ["order-id", "select"],
+        {
+            "stage": "ingested",
+            "output": {"tableName": "orders"},
+            "source": {"kind": "delimited", "relation": "analytics.orders"},
+        },
+        scalars={"order-id": "integer"},
     )
+    out2 = tmp_path / "two"
+    compile_documents([schema_only], out2, project_name="p")
+    sources2 = yaml.safe_load(_text(out2, "dbt/models/sources.yml"))
+    [schema_source] = sources2["sources"]
+    assert schema_source == {
+        "name": "analytics",
+        "schema": "analytics",
+        "tables": [{"name": "orders", "identifier": "orders"}],
+    }
+    assert "database" not in schema_source
+    assert "{{ source('analytics', 'orders') }}" in _text(out2, "dbt/models/ingested_orders.sql")
 
 
 def test_dotted_relation_runs_on_duckdb(tmp_path: Path) -> None:
