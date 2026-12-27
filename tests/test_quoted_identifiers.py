@@ -395,6 +395,19 @@ def test_qualified_relation_quotes_each_part() -> None:
             quote_spark_qualified(bad)
 
 
+def test_zero_suffixed_device_names_are_hex_encoded() -> None:
+    encoded = ("com0", "lpt0")
+    for name in encoded:
+        stem = artifact_stem(name)
+        assert stem.startswith("_umf_")
+        assert bytes.fromhex(stem.removeprefix("_umf_")) == name.encode("utf-8")
+        assert stem != name
+    safe = ("commas", "orders", "com10")
+    stems = [artifact_stem(name) for name in (*safe, *encoded)]
+    assert stems[: len(safe)] == list(safe)
+    assert len(set(stems)) == len(stems)
+
+
 def _dotted_documents() -> list[dict[str, Any]]:
     return [
         _module(
