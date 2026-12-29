@@ -333,3 +333,44 @@ def test_cli_writes_only_the_chosen_outputs(tmp_path: Path) -> None:
 def test_unknown_or_empty_outputs_are_refused(tmp_path: Path, outputs: tuple[str, ...]) -> None:
     with pytest.raises(ValueError, match="outputs must be one or more of sql, dbt, quality, ldp"):
         compile_documents([_doc(["seen_at"])], tmp_path / "c", outputs=outputs)
+
+
+def _doc_at(order_by: Any, where: str) -> dict[str, Any]:
+    doc = _doc()
+    ext = doc["modules"][0]["extensions"]["umf.transform"]
+    if where == "source":
+        ext["source"]["orderBy"] = order_by
+    else:
+        ext["ingestion"]["orderBy"] = order_by
+    return doc
+
+
+@pytest.mark.parametrize("where", ["source", "ingestion"])
+@pytest.mark.parametrize(
+    ("form", "message"),
+    [
+        ("seen_at", "must be a list of entries"),
+        ({"column": "seen_at", "direction": "asc", "nulls": "first"}, "must be a list of entries"),
+        ([" seen_at "], "leading or trailing whitespace"),
+        ([{"column": "  seen_at\t", "direction": "asc"}], "leading or trailing whitespace"),
+        ([{"column": "seen_at", "direction": "ASC"}], "direction must be asc or desc, got 'ASC'"),
+        ([{"column": "seen_at", "direction": "Asc"}], "direction must be asc or desc, got 'Asc'"),
+        ([{"column": "seen_at", "nulls": "FIRST"}], "nulls must be first or last, got 'FIRST'"),
+        ([{"column": "seen_at", "nulls": "Last"}], "nulls must be first or last, got 'Last'"),
+    ],
+    ids=[
+        "bare-string",
+        "single-object",
+        "array-string-padded",
+        "object-column-padded",
+        "direction-upper-case",
+        "direction-capitalised",
+        "nulls-upper-case",
+        "nulls-capitalised",
+    ],
+)
+def test_order_by_forms_outside_the_contract_are_refused(
+    tmp_path: Path, where: str, form: Any, message: str
+) -> None:
+    with pytest.raises(ValueError, match=re.escape(message)):
+        compile_documents([_doc_at(form, where)], tmp_path / "c", project_name="p")

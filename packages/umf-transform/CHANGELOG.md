@@ -15,6 +15,10 @@
 - `generate_baseline_suite(context=...)` used to put the not-null expectation of a field in the stage named by the context when the context was `raw`, `ingested`, `curated` or `any`. A context now only selects the field's `contextualNullability`; the not-null expectation is always in the `ingested` stage. A suite generated with a context named `raw`, `curated` or `any` therefore no longer has not-null checks in that stage.
 - A caller that relied on the old behaviour declares the expectation with an explicit `stage` in `extensions["umf.quality"]`.
 
+### Narrower orderBy
+
+- `source.orderBy` and `ingestion.orderBy` must be a list. A bare string or a single object, a column name with leading or trailing whitespace, and a `direction` or `nulls` that is not lower case are refused, naming the form. These were accepted before and are outside the released UMF contract.
+
 ### Append and merge loads
 
 - `run_committed_artifacts` loads `append` and `merge` models into an existing target, on DuckDB only and in one transaction. Nothing is deleted. A new model column is added; a removed or retyped one is refused.
