@@ -39,11 +39,17 @@ def _order_column(name: str, context: str) -> str:
     return check_identifier(name, context=f"{context}: column")
 
 
+def _padded(name: str) -> bool:
+    return name != name.strip()
+
+
 def _parse_order_entry(item: Any, context: str) -> OrderByEntry:
     if isinstance(item, str):
         if not item.strip():
             raise ValueError(f"{context}: empty column name")
-        return OrderByEntry(_order_column(item.strip(), context))
+        if _padded(item):
+            raise ValueError(f"{context}: column name {item!r} has leading or trailing whitespace")
+        return OrderByEntry(_order_column(item, context))
     if not isinstance(item, Mapping):
         raise ValueError(f"{context}: entry must be a column name or an object")
     unknown = sorted(set(item) - {"column", "direction", "nulls"})
@@ -52,21 +58,24 @@ def _parse_order_entry(item: Any, context: str) -> OrderByEntry:
     column = item.get("column")
     if not isinstance(column, str) or not column.strip():
         raise ValueError(f"{context}: entry needs a non-empty 'column'")
-    direction = str(item.get("direction", "desc")).lower()
-    nulls = str(item.get("nulls", "last")).lower()
+    if _padded(column):
+        raise ValueError(f"{context}: column name {column!r} has leading or trailing whitespace")
+    direction = str(item.get("direction", "desc"))
+    nulls = str(item.get("nulls", "last"))
     if direction not in {"asc", "desc"}:
         raise ValueError(f"{context}: direction must be asc or desc, got {direction!r}")
     if nulls not in {"first", "last"}:
         raise ValueError(f"{context}: nulls must be first or last, got {nulls!r}")
-    return OrderByEntry(_order_column(column.strip(), context), direction, nulls)
+    return OrderByEntry(_order_column(column, context), direction, nulls)
 
 
 def parse_order_by(raw: Any, *, context: str = "orderBy") -> tuple[OrderByEntry, ...]:
     """Parse an ``orderBy`` list; a bare string entry names a column with the defaults."""
     if raw is None:
         return ()
-    items = [raw] if isinstance(raw, (str, Mapping)) else list(raw)
-    return tuple(_parse_order_entry(item, context) for item in items)
+    if isinstance(raw, (str, Mapping)) or not isinstance(raw, (list, tuple)):
+        raise ValueError(f"{context}: must be a list of entries")
+    return tuple(_parse_order_entry(item, context) for item in raw)
 
 
 @dataclass(frozen=True)
