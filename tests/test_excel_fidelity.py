@@ -1275,7 +1275,7 @@ def test_new_row_without_what_it_needs_is_refused(tmp_path: Path) -> None:
     _refused(
         tmp_path,
         every_setting_document(),
-        "joins.* needs on",
+        r"joins\[\] must have required property 'on'",
         lambda wb: _add(wb, "Joins", table="x"),
     )
     _refused(
@@ -1335,7 +1335,7 @@ def test_emptying_the_last_member_drops_the_container(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("field", "reason"),
     [
-        ("source_kind", "source needs kind"),
+        ("source_kind", "source must have required property 'kind'"),
         ("document_id", "cannot be emptied"),
     ],
 )
@@ -1346,7 +1346,7 @@ def test_emptying_a_required_setting_is_refused(tmp_path: Path, field: str, reas
 def test_emptying_stage_is_refused_only_without_role_or_layer(tmp_path: Path) -> None:
     doc = every_setting_document()
     del _tx(doc)["role"], _tx(doc)["layer"]
-    _refused(tmp_path, doc, "has no setting it needs", lambda wb: _overview(wb, "stage", None))
+    _refused(tmp_path, doc, "must match a schema in anyOf", lambda wb: _overview(wb, "stage", None))
     for kept in ("role", "layer"):
         doc = every_setting_document()
         del _tx(doc)[{"role": "layer", "layer": "role"}[kept]]
@@ -1706,15 +1706,30 @@ def test_settings_on_the_record_or_document_are_edited_where_they_are(tmp_path: 
     assert result == expected
 
 
+def _without_big_integer() -> Doc:
+    doc = every_setting_document()
+    del doc["x_custom"]["big"]
+    return doc
+
+
 def test_import_is_repeatable_through_the_cli(tmp_path: Path) -> None:
     from umf_transform.cli import main
 
     source = tmp_path / "doc.json"
-    source.write_text(json.dumps(every_setting_document()), encoding="utf-8")
+    source.write_text(json.dumps(_without_big_integer()), encoding="utf-8")
     book, out = tmp_path / "doc.xlsx", tmp_path / "out.json"
     assert main(["export-excel", str(source), "--out", str(book)]) == 0
     assert main(["import-excel", str(book), "--out", str(out)]) == 0
-    assert json.loads(out.read_text(encoding="utf-8")) == every_setting_document()
+    assert json.loads(out.read_text(encoding="utf-8")) == _without_big_integer()
+
+
+def test_cli_refuses_an_integer_outside_the_core_numeric_profile(tmp_path: Path) -> None:
+    from umf_transform.cli import main
+
+    source = tmp_path / "doc.json"
+    source.write_text(json.dumps(every_setting_document()), encoding="utf-8")
+    with pytest.raises(ValueError, match="outside the interoperable numeric profile"):
+        main(["export-excel", str(source), "--out", str(tmp_path / "doc.xlsx")])
 
 
 def test_emptying_a_shown_default_changes_nothing(tmp_path: Path) -> None:
