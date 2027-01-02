@@ -174,7 +174,7 @@ def test_ldp_and_dbt_quote_every_identifier(compiled: Path, tmp_path: Path) -> N
     ldp = _text(ldp_root, "ldp/sql/ingested_orders.sql")
     assert "CREATE OR REFRESH MATERIALIZED VIEW `ingested_orders`" in ldp
     assert "CONSTRAINT `not_null_order_id` EXPECT (`order-id` IS NOT NULL)" in ldp
-    assert "FROM LIVE.`raw orders`" in ldp
+    assert "FROM `raw orders`" in ldp
     assert "LIVE.`ingested_orders` AS `orders`" in _text(
         ldp_root, f"ldp/sql/{artifact_stem('gold_order copy')}.sql"
     )

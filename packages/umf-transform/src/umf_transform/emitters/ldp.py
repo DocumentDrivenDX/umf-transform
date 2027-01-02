@@ -221,12 +221,16 @@ def _render_dataset_sql(
     by_node: Mapping[str, TableTransformSpec],
     by_table: Mapping[str, TableTransformSpec],
 ) -> tuple[str, str]:
+    external_relations = {
+        s.source.relation for s in by_node.values() if s.source is not None and s.source.external
+    }
     if spec.role == NodeRole.INGESTED:
         from_rel = spec.source.relation if spec.source is not None else f"raw_{spec.table_name}"
         dataset_kind = "MATERIALIZED VIEW"
+        is_external = spec.source is not None and spec.source.external
         if from_rel == f"raw_{spec.table_name}" or from_rel in by_node:
             select_sql = render_ingested_select_sql(spec, from_relation=f"LIVE.{q(from_rel)}")
-        elif len(split_qualified(from_rel)) > 1:
+        elif is_external or len(split_qualified(from_rel)) > 1:
             select_sql = render_ingested_select_sql(spec, from_relation=qq(from_rel))
         else:
             select_sql = render_ingested_select_sql(spec, from_relation=f"LIVE.{qq(from_rel)}")
@@ -236,6 +240,8 @@ def _render_dataset_sql(
         )
 
         def resolve_live(dep: str) -> str:
+            if dep not in by_node and dep not in by_table and dep in external_relations:
+                return qq(dep)
             if dep in by_node:
                 return f"LIVE.{q(dep)}"
             if dep in by_table:

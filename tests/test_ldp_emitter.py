@@ -9,13 +9,14 @@ import json
 from pathlib import Path
 
 from umf_quality.models import Expectation, ExpectationSuite, QualityStage, Severity
-from umf_transform.adapter import parse_documents
+from umf_transform.adapter import SourceSpec, TableTransformSpec, parse_documents
 from umf_transform.emitters.ldp import (
     OnViolation,
     derive_ldp_constraints,
     emit_ldp_project,
     expectation_to_ldp,
 )
+from umf_transform.ir import LogicalPlan, NodeRole, PlanNode
 
 
 def _commerce_documents() -> list[dict[str, object]]:
@@ -366,6 +367,90 @@ def test_emit_ldp_project_external_catalog_qualified_source_has_no_live_prefix()
     assert "LIVE." not in cust_sql
     assert "FROM LIVE.`raw_orders`" in orders_sql
     assert "FROM LIVE.`ingested_customers` AS `c`" in gold_sql
+
+
+def _orders_source_sql(relation: str, **source: object) -> str:
+    docs = _commerce_documents()
+    for doc in docs:
+        if doc["id"] == "commerce.orders":
+            doc["modules"][0]["extensions"]["umf.transform"]["source"] = {
+                "kind": "delimited",
+                "relation": relation,
+                **source,
+            }
+    specs, plan = parse_documents(docs)
+    proj = emit_ldp_project(specs, plan, pipeline_name="commerce_ldp")
+    return proj.files["sql/ingested_orders.sql"]
+
+
+def test_emit_ldp_project_external_unqualified_source_has_no_live_prefix() -> None:
+    sql = _orders_source_sql("landing_orders")
+    assert "FROM `landing_orders`" in sql
+    assert "LIVE." not in sql
+
+
+def test_emit_ldp_project_non_external_source_keeps_live_prefix() -> None:
+    sql = _orders_source_sql("landing_orders", external=False)
+    assert "FROM LIVE.`landing_orders`" in sql
+
+
+def test_emit_ldp_project_curated_model_reading_an_external_relation_by_name() -> None:
+    orders = TableTransformSpec(
+        table_name="orders",
+        node_id="ingested_orders",
+        role=NodeRole.INGESTED,
+        document_id="commerce.orders",
+        module_id="orders",
+        record_name="Order",
+        source=SourceSpec(relation="landing_orders"),
+        document={
+            "umf": "0.10.0",
+            "id": "commerce.orders",
+            "modules": [{"id": "orders", "namespace": "commerce.orders", "elements": []}],
+        },
+    )
+    summary = TableTransformSpec(
+        table_name="order_summary",
+        node_id="gold_order_summary",
+        role=NodeRole.GOLD,
+        document_id="commerce.summary",
+        module_id="summary",
+        record_name="OrderSummary",
+        base_table="landing_orders",
+        dependencies=("landing_orders",),
+        document={
+            "umf": "0.10.0",
+            "id": "commerce.summary",
+            "modules": [{"id": "summary", "namespace": "commerce.summary", "elements": []}],
+        },
+    )
+    plan = LogicalPlan()
+    plan.add(
+        PlanNode(
+            node_id="landing_orders",
+            role=NodeRole.SOURCE,
+            physical_names={"landing_orders"},
+            external=True,
+        )
+    )
+    plan.add(
+        PlanNode(
+            node_id="ingested_orders",
+            role=NodeRole.INGESTED,
+            depends_on={"landing_orders"},
+        )
+    )
+    plan.add(
+        PlanNode(
+            node_id="gold_order_summary",
+            role=NodeRole.GOLD,
+            depends_on={"landing_orders"},
+        )
+    )
+    proj = emit_ldp_project([orders, summary], plan)
+    gold_sql = proj.files["sql/gold_order_summary.sql"]
+    assert "FROM `landing_orders`" in gold_sql
+    assert "LIVE." not in gold_sql
 
 
 def test_emit_ldp_project_with_custom_suites_and_drop_row() -> None:
